@@ -1,0 +1,18 @@
+{
+  "name": "ToneSync | Adobe Project & Preset Converter",
+  "short_name": "ToneSync",
+  "description": "100% client-side Adobe After Effects (.aep, .ffx) and Premiere Pro (.prproj) version converter and project inspector.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#050507",
+  "theme_color": "#050507",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,432 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import JSZip from 'jszip';
+import {
+  AE_VERSION_MAP,
+  PR_VERSION_MAP,
+  buildMockAfterEffectsBuffer,
+  buildMockFfxPresetBuffer,
+  buildMockPremiereBuffer,
+  buildOutputFileName,
+  decodeAeFileVersionWord,
+  encodeAeFileVersionWord,
+  encodeAeFormatWord0,
+  getCompatibilityWarnings,
+  getDefaultTargetVersion,
+  inspectAfterEffectsBuffer,
+  inspectPremiereBuffer,
+  inspectXmpHistory,
+  isLegacyExpressionTarget,
+  patchAeVersion,
+  patchPremiereBuffer,
+  scanPluginsInText,
+  stripXmpEditHistoryFromBuffer,
+} from './index.ts';
+import {
+  convertEs6ToExtendScript,
+  formatHandoffNotes,
+  formatTimecode,
+} from '../inspectors/index.ts';
+import { buildMultiVersionPackZip } from '../download.ts';
+import { parseTargetQueryParam } from '../urlTarget.ts';
+import {
+  DEFAULT_SETTINGS,
+  loadStoredSettings,
+  resolveInitialTargetVersion,
+  saveStoredSettings,
+} from '../../hooks/useSettings.ts';
+import {
+  dismissSupportForSession,
+  isSupportDismissedForSession,
+  shouldShowSupportBanner,
+} from '../../config/support.ts';
+
+test('Version maps cover full release range down to CC 2014 (AE W0/W1 & Premiere v27)', () => {
+  assert.equal(AE_VERSION_MAP[0].id, '2026');
+  assert.equal(AE_VERSION_MAP[0].formatByte, 0x61);
+  assert.equal(AE_VERSION_MAP[0].fileVersionWord, encodeAeFileVersionWord(26, 0));
+  assert.equal(AE_VERSION_MAP[AE_VERSION_MAP.length - 1].id, '2014');
+  assert.equal(AE_VERSION_MAP[AE_VERSION_MAP.length - 1].formatByte, 0x57);
+  assert.equal(AE_VERSION_MAP[AE_VERSION_MAP.length - 1].fileVersionWord, encodeAeFileVersionWord(13, 0));
+
+  for (const entry of AE_VERSION_MAP) {
+    const decoded = decodeAeFileVersionWord(entry.fileVersionWord);
+    assert.ok(decoded, `Failed to decode ${entry.id}`);
+    assert.equal(decoded.major, entry.major);
+    assert.equal(decoded.minor, entry.minor);
+  }
+
+  assert.equal(PR_VERSION_MAP[0].id, '2026');
+  assert.equal(PR_VERSION_MAP[0].xmlVersion, '45');
+  assert.equal(PR_VERSION_MAP[PR_VERSION_MAP.length - 1].id, '2014');
+  assert.equal(PR_VERSION_MAP[PR_VERSION_MAP.length - 1].xmlVersion, '27');
+
+  assert.equal(getDefaultTargetVersion('aep', '2025'), '2024');
+  assert.equal(getDefaultTargetVersion('prproj', '2025'), '2024');
+  assert.equal(getDefaultTargetVersion('aep', '2014'), '2014');
+});
+
+test('Output filename suffixes match ToneSync spec for modern, compact, keep-original & CC 2014 targets', () => {
+  assert.equal(buildOutputFileName('MMG.aep', 'aep', '2024', 'append-tag'), 'MMG_AE2024.aep');
+  assert.equal(buildOutputFileName('MMG.aep', 'aep', '2024', 'compact-tag'), 'MMG_v24.aep');
+  assert.equal(buildOutputFileName('MMG.aep', 'aep', '2024', 'keep-original'), 'MMG.aep');
+  assert.equal(buildOutputFileName('MMG.aep', 'aep', '2014'), 'MMG_CC2014.aep');
+  assert.equal(buildOutputFileName('MMG.aep', 'aep', '2014', 'compact-tag'), 'MMG_cc14.aep');
+  assert.equal(buildOutputFileName('preset.ffx', 'ffx', '2015.3'), 'preset_CC2015_3.ffx');
+  assert.equal(buildOutputFileName('project.prproj', 'prproj', '2014'), 'project_PR2014.prproj');
+  assert.equal(buildOutputFileName('project.prproj', 'prproj', '2024'), 'project_PR2024.prproj');
+  assert.equal(buildOutputFileName('project.prproj', 'prproj', '2024', 'compact-tag'), 'project_v24.prproj');
+});
+
+test('Settings persist across reloads and resolve default targets cleanly', () => {
+  const store = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+  };
+
+  const custom = {
+    ...DEFAULT_SETTINGS,
+    defaultAeTarget: '2014' as const,
+    defaultPrTarget: '2023' as const,
+    namingPattern: 'compact-tag' as const,
+    instantSingleDownload: true,
+    autoZipThreshold: '2' as const,
+    expandHexDebugByDefault: true,
+  };
+
+  saveStoredSettings(custom, mockStorage);
+  const reloaded = loadStoredSettings(mockStorage);
+  assert.deepEqual(reloaded, custom);
+
+  assert.equal(resolveInitialTargetVersion('aep', '2025', reloaded), '2014');
+  assert.equal(resolveInitialTargetVersion('prproj', '2025', reloaded), '2023');
+  assert.equal(resolveInitialTargetVersion('aep', '2025', DEFAULT_SETTINGS), '2024');
+
+  // Corrupted storage safely falls back to defaults
+  mockStorage.setItem('tonesync.settings.v1', '{bad-json');
+  assert.deepEqual(loadStoredSettings(mockStorage), DEFAULT_SETTINGS);
+});
+
+test('Post-download support banner shows on 1st conversion, every 3rd thereafter, and respects session opt-out', () => {
+  const shownCounts = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].filter((n) =>
+    shouldShowSupportBanner(n, false)
+  );
+  assert.deepEqual(shownCounts, [1, 4, 7, 10]);
+  assert.equal(shouldShowSupportBanner(0, false), false);
+  assert.equal(shouldShowSupportBanner(1, true), false);
+  assert.equal(shouldShowSupportBanner(4, true), false);
+
+  const sessionMap = new Map<string, string>();
+  const mockSession = {
+    getItem: (k: string) => sessionMap.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      sessionMap.set(k, v);
+    },
+  };
+  assert.equal(isSupportDismissedForSession(mockSession), false);
+  dismissSupportForSession(mockSession);
+  assert.equal(isSupportDismissedForSession(mockSession), true);
+});
+
+test('Strip XMP Edit History recalculates RIFX chunk & total container size accurately while preserving project data', async () => {
+  const srcBuffer = buildMockAfterEffectsBuffer({ versionId: '2025', minor: 6 });
+  const xmpInfo = inspectXmpHistory(srcBuffer);
+  assert.equal(xmpInfo.hasHistory, true);
+  assert.ok(xmpInfo.estimatedSavingsBytes > 2000);
+
+  const patched = patchAeVersion(srcBuffer, 'MMG.aep', 'aep', '2024', {
+    namingPattern: 'append-tag',
+    stripXmpHistory: true,
+  });
+  assert.ok((patched.xmpBytesSaved ?? 0) > 2000);
+
+  const outBuf = await patched.blob.arrayBuffer();
+  const outBytes = new Uint8Array(outBuf);
+  const outView = new DataView(outBuf);
+
+  // Verify outer RIFX size equals total length - 8 and all top-level chunks walk cleanly to exact end
+  assert.equal(outView.getUint32(4, false) + 8, outBytes.length);
+  let off = 12;
+  let sawXmpChunk = false;
+  while (off + 8 <= outBytes.length) {
+    const tag = String.fromCharCode(outBytes[off], outBytes[off + 1], outBytes[off + 2], outBytes[off + 3]);
+    const size = outView.getUint32(off + 4, false);
+    if (tag === 'XMP ') sawXmpChunk = true;
+    const padded = size + (size % 2);
+    assert.ok(off + 8 + padded <= outBytes.length, `Chunk ${tag} overflows RIFX container`);
+    off += 8 + padded;
+  }
+  assert.equal(off, outBytes.length, 'RIFX chunks did not walk cleanly to EOF');
+  assert.equal(sawXmpChunk, true);
+
+  // Verify CreatorTool survived and project comps/layers/effects remain intact
+  const tailText = new TextDecoder().decode(outBytes.subarray(outBytes.length - 600));
+  assert.match(tailText, /<xmp:CreatorTool>Adobe After Effects 2025/);
+  assert.match(tailText, /<xmpMM:History><rdf:Seq\/><\/xmpMM:History>/);
+
+  const reInspected = inspectAfterEffectsBuffer(outBuf, 'aep');
+  assert.equal(reInspected.detectedVersionId, '2024');
+  assert.equal(reInspected.inspection.comps.length, 2);
+  assert.equal(reInspected.inspection.totalLayers, 10);
+
+  // Also test trailing-packet layout (appended after RIFX size + 8, matching real AE 2024/2025 .aep files)
+  const baseNoXmp = new Uint8Array(srcBuffer).subarray(0, srcBuffer.byteLength - 400);
+  const fakeRiffPayload = new Uint8Array(64);
+  const fakeView = new DataView(fakeRiffPayload.buffer);
+  fakeRiffPayload.set(new TextEncoder().encode('RIFX'), 0);
+  fakeView.setUint32(4, 56, false);
+  fakeRiffPayload.set(new TextEncoder().encode('Egg!'), 8);
+  const trailingPacket = new TextEncoder().encode(
+    '<?xpacket begin=""?><xmp:CreatorTool>Adobe After Effects 2025</xmp:CreatorTool><xmpMM:History><rdf:Seq>' +
+      '<li>saved</li>'.repeat(40) +
+      '</rdf:Seq></xmpMM:History><?xpacket end="w"?>'
+  );
+  const combined = new Uint8Array(fakeRiffPayload.length + trailingPacket.length);
+  combined.set(fakeRiffPayload, 0);
+  combined.set(trailingPacket, fakeRiffPayload.length);
+  assert.ok(baseNoXmp.length > 0);
+  const strippedTrailing = stripXmpEditHistoryFromBuffer(combined.buffer);
+  assert.equal(strippedTrailing.stripped, true);
+  assert.equal(new DataView(strippedTrailing.buffer).getUint32(4, false), 56);
+});
+
+test('Multi-Version Pack (.ZIP) bundles 3 version folders and README_Compatibility.txt', async () => {
+  const aepBuf = buildMockAfterEffectsBuffer({ versionId: '2025', minor: 6 });
+  const ffxBuf = buildMockFfxPresetBuffer({ versionId: '2025' });
+
+  const zipBlob = await buildMultiVersionPackZip([
+    { fileName: 'MMG.aep', kind: 'aep', buffer: aepBuf, detectedPlugins: ['Deep Glow', 'Sapphire'] },
+    { fileName: 'CRT.ffx', kind: 'ffx', buffer: ffxBuf, detectedPlugins: ['BCC'] },
+  ]);
+
+  const zip = await JSZip.loadAsync(await zipBlob.arrayBuffer());
+  const fileNames = Object.keys(zip.files);
+
+  assert.ok(fileNames.includes('01_AE_2024_2026/MMG_AE2024.aep'));
+  assert.ok(fileNames.includes('02_AE_2020_2023/MMG_AE2020.aep'));
+  assert.ok(fileNames.includes('03_AE_CC2014_Legacy/MMG_CC2014.aep'));
+  assert.ok(fileNames.includes('01_AE_2024_2026/CRT_AE2024.ffx'));
+  assert.ok(fileNames.includes('02_AE_2020_2023/CRT_AE2020.ffx'));
+  assert.ok(fileNames.includes('03_AE_CC2014_Legacy/CRT_CC2014.ffx'));
+  assert.ok(fileNames.includes('README_Compatibility.txt'));
+
+  const readme = await zip.file('README_Compatibility.txt')!.async('text');
+  assert.match(readme, /ToneSync \(ToneBench Studio\)/);
+  assert.match(readme, /Deep Glow/);
+  assert.match(readme, /BCC/);
+
+  const tier2024 = inspectAfterEffectsBuffer(
+    await zip.file('01_AE_2024_2026/MMG_AE2024.aep')!.async('arraybuffer'),
+    'aep'
+  );
+  const tier2020 = inspectAfterEffectsBuffer(
+    await zip.file('02_AE_2020_2023/MMG_AE2020.aep')!.async('arraybuffer'),
+    'aep'
+  );
+  const tier2014 = inspectAfterEffectsBuffer(
+    await zip.file('03_AE_CC2014_Legacy/MMG_CC2014.aep')!.async('arraybuffer'),
+    'aep'
+  );
+  assert.equal(tier2024.detectedVersionId, '2024');
+  assert.equal(tier2020.detectedVersionId, '2020');
+  assert.equal(tier2014.detectedVersionId, '2014');
+});
+
+test('Expressions tab extracts ES6 & Legacy expressions, transpiles ExtendScript, and formats Handoff Notes', () => {
+  const srcBuffer = buildMockAfterEffectsBuffer({ versionId: '2025', minor: 6 });
+  const inspected = inspectAfterEffectsBuffer(srcBuffer, 'aep');
+
+  assert.ok(inspected.inspection.expressions.length >= 2);
+  const es6Expr = inspected.inspection.expressions.find((e) => e.isEs6);
+  const legacyExpr = inspected.inspection.expressions.find((e) => !e.isEs6);
+  assert.ok(es6Expr);
+  assert.ok(legacyExpr);
+  assert.equal(es6Expr.compName, 'MMG');
+  assert.equal(es6Expr.layerName, 'MMG Main Title');
+
+  const transpiled = convertEs6ToExtendScript(es6Expr.code);
+  assert.doesNotMatch(transpiled, /\bconst\b|\blet\b|=>/);
+  assert.match(transpiled, /\bvar speed = 2\.4/);
+  assert.match(transpiled, /function\(t\)\s*\{\s*return/);
+
+  const notes = formatHandoffNotes({
+    fileName: 'MMG.aep',
+    targetVersionLabel: 'AE 2024',
+    report: inspected.inspection,
+  });
+  assert.match(notes, /Project: MMG\.aep \(Target: AE 2024\)/);
+  assert.match(notes, /1920×1080, 24 fps, 0:00:52:02/);
+  assert.match(notes, /Deep Glow/);
+  assert.match(notes, /Inter-Bold/);
+});
+
+test('URL deep-link ?target= parses AE and Premiere targets cleanly', () => {
+  assert.equal(parseTargetQueryParam('?target=cc2014')?.versionId, '2014');
+  assert.equal(parseTargetQueryParam('?target=cc2014')?.displayLabel, 'AE CC 2014');
+  assert.equal(parseTargetQueryParam('?target=pr2014')?.displayLabel, 'Premiere CC 2014');
+  assert.equal(parseTargetQueryParam('?target=ae2024')?.versionId, '2024');
+  assert.equal(parseTargetQueryParam('?target=2020')?.versionId, '2020');
+  assert.equal(parseTargetQueryParam('?target=cc2019')?.versionId, '2019');
+  assert.equal(parseTargetQueryParam('?target=invalid_xyz'), null);
+});
+
+test('Real-layout MMG.aep reads svap + head(20) W0/W1, extracts assets, and patches cleanly to every AE version', async () => {
+  const srcBuffer = buildMockAfterEffectsBuffer({ versionId: '2025', minor: 6 });
+  const srcSnapshot = new Uint8Array(srcBuffer).slice();
+
+  // `svap` at offset 12 (data at 20..23), `head` at offset 24 (data at 32..51)
+  const srcView = new DataView(srcBuffer);
+  assert.equal(srcView.getUint32(32, false), 0x00600009); // W0: formatByte=0x60, rev=9
+  assert.equal(srcView.getUint32(36, false), encodeAeFileVersionWord(25, 6, { stage: 3, build: 3 }));
+
+  const inspected = inspectAfterEffectsBuffer(srcBuffer, 'aep');
+  assert.equal(inspected.detectedVersionId, '2025');
+  assert.equal(inspected.detectedShortLabel, 'AE 2025');
+  assert.equal(inspected.aeDebug?.containerForm, 'Egg!');
+  assert.equal(inspected.aeDebug?.headTagOffset, 24);
+  assert.equal(inspected.aeDebug?.svapDataOffset, 20);
+  assert.equal(inspected.aeDebug?.rawBytes.length, 20);
+  assert.equal(inspected.aeDebug?.detectionSource, 'head-word1+xmp');
+
+  const { inspection } = inspected;
+  assert.equal(inspection.comps.length, 2);
+  assert.equal(inspection.comps[0].name, 'MMG');
+  assert.equal(inspection.comps[0].width, 1920);
+  assert.equal(inspection.comps[0].height, 1080);
+  assert.equal(inspection.comps[0].fps, 24);
+  assert.equal(formatTimecode(inspection.comps[0].duration, inspection.comps[0].fps), '0:00:52:02');
+  assert.equal(inspection.comps[0].layers.length, 8);
+  assert.equal(inspection.totalLayers, 10);
+  assert.equal(inspection.solids.length, 2);
+  assert.equal(inspection.linkedFiles.length, 3);
+  assert.ok(inspection.fonts.some((f) => f.name === 'Inter-Bold'));
+  assert.ok(inspection.plugins.some((p) => p.name === 'Deep Glow'));
+  assert.ok(inspection.plugins.some((p) => p.name === 'Sapphire'));
+  assert.ok(inspection.plugins.some((p) => p.name === 'Optical Flares'));
+  assert.equal(inspection.hasModernJsExpressions, true);
+
+  // Patch to every single AE version from CC 2014 to 2026 and verify round-trip detection + bit-for-bit body integrity
+  for (const target of AE_VERSION_MAP) {
+    const res = patchAeVersion(srcBuffer, 'MMG.aep', 'aep', target.id);
+    const outBuffer = await res.blob.arrayBuffer();
+    const outBytes = new Uint8Array(outBuffer);
+    const outView = new DataView(outBuffer);
+
+    assert.equal(
+      outView.getUint32(32, false),
+      encodeAeFormatWord0(target.formatByte, target.formatRev),
+      `W0 mismatch for ${target.id}`
+    );
+    assert.equal(outView.getUint32(36, false), target.fileVersionWord, `W1 mismatch for ${target.id}`);
+    assert.equal(outView.getUint32(20, false), target.fileVersionWord, `svap mismatch for ${target.id}`);
+
+    for (let i = 0; i < outBytes.length; i++) {
+      if ((i >= 20 && i <= 23) || (i >= 32 && i <= 39)) continue;
+      assert.equal(outBytes[i], srcSnapshot[i], `Unexpected mutation at offset ${i} for ${target.id}`);
+    }
+
+    const reInspected = inspectAfterEffectsBuffer(outBuffer, 'aep');
+    assert.equal(reInspected.detectedVersionId, target.id, `Re-detect failed for ${target.id}`);
+    assert.equal(reInspected.inspection.comps.length, 2);
+  }
+
+  assert.equal(isLegacyExpressionTarget('2014'), true);
+  assert.equal(isLegacyExpressionTarget('2018'), true);
+  assert.equal(isLegacyExpressionTarget('2024'), false);
+  const warnings = getCompatibilityWarnings('aep', '2025', '2014');
+  assert.ok(warnings.some((w) => w.severity === 'warning' && w.message.includes('CC 2014')));
+  assert.ok(warnings.some((w) => w.message.includes('Track Matte')));
+});
+
+test('Real FaFX .ffx preset reads head(16) W1/W2 and patches cleanly to every AE version', async () => {
+  const srcBuffer = buildMockFfxPresetBuffer({ versionId: '2025' });
+  const srcSnapshot = new Uint8Array(srcBuffer).slice();
+
+  const inspected = inspectAfterEffectsBuffer(srcBuffer, 'ffx');
+  assert.equal(inspected.detectedVersionId, '2025');
+  assert.equal(inspected.aeDebug?.containerForm, 'FaFX');
+  assert.equal(inspected.aeDebug?.headTagOffset, 12);
+  assert.equal(inspected.aeDebug?.rawBytes.length, 16);
+  assert.ok(inspected.detectedPlugins.includes('BCC'));
+  assert.ok(inspected.detectedPlugins.includes('RSMB'));
+  assert.equal(inspected.inspection.hasModernJsExpressions, true);
+
+  for (const target of AE_VERSION_MAP) {
+    const res = patchAeVersion(srcBuffer, 'Glow.ffx', 'ffx', target.id);
+    const outBuffer = await res.blob.arrayBuffer();
+    const outBytes = new Uint8Array(outBuffer);
+    const outView = new DataView(outBuffer);
+
+    assert.equal(outView.getUint32(20, false), 0x00000003); // FaFX W0 preserved
+    assert.equal(outView.getUint32(24, false), target.formatByte); // W1 = formatByte
+    assert.equal(outView.getUint32(28, false), target.formatRev); // W2 = formatRev
+    assert.equal(outView.getUint32(32, false), 0x01020000); // W3 flags preserved
+
+    for (let i = 0; i < outBytes.length; i++) {
+      if (i >= 24 && i <= 31) continue;
+      assert.equal(outBytes[i], srcSnapshot[i], `Unexpected FFX mutation at offset ${i}`);
+    }
+  }
+});
+
+test('After Effects rejects invalid magic header', () => {
+  const bad = new TextEncoder().encode('NOT_A_VALID_RIFX_CONTAINER_DATA_1234567890').buffer;
+  assert.throws(() => inspectAfterEffectsBuffer(bad, 'aep'), /missing "RIFX"/);
+});
+
+test('Premiere Pro Gzip .prproj inspects sequences/media/effects/fonts and patches across all versions down to CC 2014', async () => {
+  const srcBuffer = await buildMockPremiereBuffer({ versionId: '2025', gzipped: true });
+  const srcBytes = new Uint8Array(srcBuffer);
+  assert.equal(srcBytes[0], 0x1f);
+  assert.equal(srcBytes[1], 0x8b);
+
+  const inspected = await inspectPremiereBuffer(srcBuffer);
+  assert.equal(inspected.detectedVersionId, '2025');
+  assert.equal(inspected.rawVersionToken, 'v43');
+  assert.equal(inspected.prMeta?.wasGzipped, true);
+  assert.equal(inspected.inspection.comps.length, 1);
+  assert.equal(inspected.inspection.comps[0].name, 'Commercial_Master_Cut');
+  assert.equal(inspected.inspection.comps[0].layers.length, 3);
+  assert.equal(inspected.inspection.linkedFiles.length, 3);
+  assert.equal(inspected.inspection.effects.length, 3);
+  assert.equal(inspected.inspection.fonts.length, 2);
+  assert.equal(inspected.inspection.solids.length, 1);
+  assert.ok(inspected.detectedPlugins.includes('Magic Bullet'));
+  assert.ok(inspected.detectedPlugins.includes('Twixtor'));
+
+  for (const target of PR_VERSION_MAP) {
+    const result = await patchPremiereBuffer(srcBuffer, 'Edit_2025.prproj', target.id);
+    const outBuffer = await result.blob.arrayBuffer();
+    const reInspected = await inspectPremiereBuffer(outBuffer);
+    assert.equal(reInspected.detectedVersionId, target.id);
+    assert.equal(reInspected.rawVersionToken, `v${target.xmlVersion}`);
+  }
+});
+
+test('Premiere Pro plain UTF-8 XML .prproj stays uncompressed XML after patching', async () => {
+  const srcBuffer = await buildMockPremiereBuffer({
+    versionId: '2026',
+    gzipped: false,
+    plugins: ['Universe', 'Particular'],
+  });
+
+  const inspected = await inspectPremiereBuffer(srcBuffer);
+  assert.equal(inspected.detectedVersionId, '2026');
+  assert.equal(inspected.prMeta?.wasGzipped, false);
+
+  const result = await patchPremiereBuffer(srcBuffer, 'Plain.prproj', '2019');
+  const outText = new TextDecoder().decode(await result.blob.arrayBuffer());
+  assert.ok(outText.startsWith('<?xml'));
+  assert.match(outText, /Version="35"/);
+});
+
+test('Plugin scanner avoids XML <Element> tag false positives while matching real plugins', () => {
+  const xmlOnly = '<PremiereData><Element id="1">normal</Element></PremiereData>';
+  assert.deepEqual(scanPluginsInText(xmlOnly), []);
+
+  const withPlugins = 'Effect: Element 3D | Twitch | uni.Ecto | Trapcode Particular';
+  assert.deepEqual(scanPluginsInText(withPlugins), ['Particular', 'Element', 'Twitch', 'Universe']);
+});

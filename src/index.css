@@ -1,0 +1,641 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Switzer", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: "Mona Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --ease-entrance: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-press: cubic-bezier(0.2, 0, 0, 1);
+  --ease-shutter: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-aperture: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* CSS Houdini Angle Property for Razor-Sharp 1px Specular Edge-Sweep */
+@property --light-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+/* Deep Obsidian Optical Surfaces & Tokens */
+:root {
+  --surface-recess: #020305;
+  --surface-well: #020305;
+  --surface-card: #090B10;
+  --surface-inspector: #0B0D12;
+  --surface-control: #131620;
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --border-top-lit: rgba(255, 255, 255, 0.10);
+  --accent-steel: #4A6B86;
+  --accent-indicator: #38BDF8;
+  --accent-indicator-bright: #7DD3FC;
+  --text-mist: #8A8F9E;
+  --text-subtitle: #8A8F9E;
+  --text-silver: #CBD5E1;
+  --text-crisp: #F4F7FB;
+  --text-pure: #FFFFFF;
+
+  /* Snappy Workstation Motion Tokens */
+  --ease-entrance: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-press: cubic-bezier(0.2, 0, 0, 1);
+  --ease-shutter: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-aperture: cubic-bezier(0.2, 0, 0, 1);
+  --dur-press: 100ms;
+  --dur-micro: 150ms;
+  --dur-popover: 160ms;
+  --dur-backdrop-in: 180ms;
+  --dur-modal-in: 200ms;
+  --dur-toast: 220ms;
+  --dur-collapse: 240ms;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    font-variation-settings: "wdth" 100;
+    font-variant-numeric: tabular-nums;
+    background-color: var(--surface-well);
+    color: var(--text-crisp);
+    color-scheme: dark;
+    overflow-x: clip;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+  }
+
+  code,
+  kbd {
+    font-family: var(--font-sans);
+    font-variation-settings: "wdth" 92;
+    font-variant-numeric: tabular-nums;
+  }
+
+  samp,
+  pre,
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .font-tech {
+    font-family: var(--font-sans);
+    font-variation-settings: "wdth" 100;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .font-tech-compact {
+    font-family: var(--font-sans);
+    font-variation-settings: "wdth" 92;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Base-layer interaction affordances (antislop R-39) */
+  a[href],
+  button:not(:disabled),
+  summary,
+  select:not(:disabled),
+  label[for],
+  input[type="checkbox"]:not(:disabled),
+  input[type="radio"]:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="tab"]:not([aria-disabled="true"]),
+  [role="switch"]:not([aria-disabled="true"]),
+  [role="option"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  select:disabled,
+  input:disabled,
+  [aria-disabled="true"] {
+    cursor: not-allowed;
+  }
+
+  /* Crisp keyboard focus ring (antislop R-32) */
+  :is(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--accent-indicator);
+    outline-offset: 2px;
+  }
+}
+
+/* Deep Obsidian Optical Surface & Edge Treatments */
+@layer components {
+  .instrument-surface {
+    background-color: rgba(9, 11, 16, 0.9);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  }
+
+  .m3-panel {
+    position: relative;
+    background-color: rgba(9, 11, 16, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+    border-radius: 12px;
+  }
+
+  /* Studio elevated card with crisp 1px top-edge highlight */
+  .ts-bottom-cobalt {
+    background-color: rgba(9, 11, 16, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  }
+
+  .ts-hero-gradient {
+    background: linear-gradient(180deg, #FFFFFF 0%, #CBD5E1 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  /* Crisp 1px Specular Perimeter Edge & Cursor-Tracking Spotlight (Zero Outer Blur) */
+  .ts-optical-edge {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1px;
+    pointer-events: none;
+    -webkit-mask:
+      linear-gradient(#fff 0 0) content-box,
+      linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+      linear-gradient(#fff 0 0) content-box,
+      linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+  }
+
+  .ts-optical-edge-idle {
+    background: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.12) 0%,
+      rgba(255, 255, 255, 0.02) 100%
+    );
+    transition: opacity 200ms var(--ease-entrance);
+  }
+
+  .ts-optical-edge-sweep {
+    background: conic-gradient(
+      from var(--light-angle),
+      transparent 0deg,
+      transparent 270deg,
+      rgba(56, 189, 248, 0.85) 308deg,
+      rgba(129, 140, 248, 0.9) 334deg,
+      transparent 360deg
+    );
+    animation: tsFlowingLightRotate 2.4s linear infinite;
+    transition: opacity 220ms var(--ease-entrance);
+  }
+
+  .ts-cursor-sheen {
+    background: radial-gradient(
+      360px circle at var(--mouse-x, 50%) var(--mouse-y, 50%),
+      rgba(56, 189, 248, 0.085),
+      transparent 72%
+    );
+    opacity: var(--mouse-active, 0);
+    transition: opacity 200ms var(--ease-entrance);
+  }
+
+  .ts-cursor-border-glow {
+    background: radial-gradient(
+      260px circle at var(--mouse-x, 50%) var(--mouse-y, 50%),
+      rgba(56, 189, 248, 0.55),
+      rgba(99, 102, 241, 0.25) 45%,
+      transparent 72%
+    );
+    opacity: var(--mouse-active, 0);
+    transition: opacity 200ms var(--ease-entrance);
+  }
+
+  .ts-inner-cobalt-active {
+    background: transparent;
+    transition: opacity 220ms var(--ease-entrance);
+  }
+
+  .keycap-hint {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 17px;
+    height: 17px;
+    padding: 0 5px;
+    border-radius: 4px;
+    font-family: var(--font-sans);
+    font-variation-settings: "wdth" 92;
+    font-variant-numeric: tabular-nums;
+    font-size: 9.5px;
+    font-weight: 500;
+    line-height: 1;
+    color: #CBD5E1;
+    background-color: #050507;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  /* Secondary / Toolbar Tactile Button Detent */
+  .studio-tactile,
+  .m3-btn-morph {
+    transition:
+      background-color var(--dur-micro) var(--ease-press),
+      border-color var(--dur-micro) var(--ease-press),
+      color var(--dur-micro) var(--ease-press),
+      opacity var(--dur-micro) var(--ease-press),
+      transform var(--dur-press) var(--ease-press);
+  }
+
+  .studio-tactile:not(:disabled):active,
+  .m3-btn-morph:not(:disabled):active {
+    transform: scale(0.98);
+  }
+
+  /* Project Inspector Crisp 1px Top Accent & Optical Tab Bar */
+  .ts-modal-hairline {
+    background: linear-gradient(
+      90deg,
+      transparent 10%,
+      rgba(96, 165, 250, 0.55) 50%,
+      transparent 90%
+    );
+  }
+
+  .ts-tab-optical-bar {
+    background: linear-gradient(
+      90deg,
+      rgba(96, 165, 250, 0.75),
+      #60A5FA,
+      rgba(147, 197, 253, 0.9)
+    );
+  }
+
+  /* Icon Micro-Interactions */
+  .ts-arrow-nudge {
+    transition: transform 180ms var(--ease-entrance);
+  }
+
+  .group:hover .ts-arrow-nudge {
+    transform: translate(2px, -2px);
+  }
+
+  .ts-gear-spin {
+    transition: transform 220ms var(--ease-entrance);
+  }
+
+  .group:hover .ts-gear-spin {
+    transform: rotate(45deg);
+  }
+
+  /* Smooth CSS Grid Accordion (Hex Debug Drawer & Queue Item Exit) */
+  .ts-collapse-grid {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition:
+      grid-template-rows var(--dur-collapse) var(--ease-entrance),
+      opacity 200ms var(--ease-press);
+  }
+
+  .ts-collapse-grid[data-expanded="true"] {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+
+  .ts-collapse-grid[data-expanded="false"] {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .ts-collapse-inner {
+    overflow: hidden;
+    min-height: 0;
+  }
+}
+
+/* ============================================================================
+   GPU-Only Keyframes: Specular Edge-Sweep, Top Flare, Entrances & Inspector
+   ============================================================================ */
+@keyframes tsFlowingLightRotate {
+  from {
+    --light-angle: 0deg;
+  }
+  to {
+    --light-angle: 360deg;
+  }
+}
+
+@keyframes tsIconUpShimmer {
+  0% {
+    transform: translateY(110%);
+    opacity: 0;
+  }
+  25% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-110%);
+    opacity: 0;
+  }
+}
+
+@keyframes tsTopFlareSweep {
+  0% {
+    transform: translateX(-110%);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateX(110%);
+    opacity: 0;
+  }
+}
+
+@keyframes tsNavSlideDown {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes tsEyebrowSettle {
+  from {
+    opacity: 0;
+    letter-spacing: 0.22em;
+  }
+  to {
+    opacity: 1;
+    letter-spacing: 0.16em;
+  }
+}
+
+@keyframes tsHeadlineMaskUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes tsStageRise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes tsStatusPulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.48;
+    transform: scale(0.84);
+  }
+}
+
+@keyframes tsDragFloat {
+  0%, 100% {
+    transform: translate3d(0, -3px, 0);
+  }
+  50% {
+    transform: translate3d(0, -7px, 0);
+  }
+}
+
+@keyframes tsStudioBackdropIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes tsModalScaleIn {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes tsPopoverUnfold {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translate3d(0, -4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+}
+
+@keyframes tsToastSlideIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes tsCheckPop {
+  0% {
+    opacity: 0.4;
+    transform: scale(0.72);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes tsTimelineBarWipe {
+  from {
+    opacity: 0.25;
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+.ts-nav-enter {
+  animation: tsNavSlideDown 240ms var(--ease-entrance) both;
+}
+
+.ts-eyebrow-enter {
+  animation: tsEyebrowSettle 350ms var(--ease-entrance) both;
+}
+
+.ts-headline-line {
+  display: block;
+  animation: tsHeadlineMaskUp 320ms var(--ease-entrance) var(--ts-line-delay, 60ms) both;
+}
+
+.ts-stagger-sub {
+  animation: tsStageRise 220ms var(--ease-entrance) 40ms both;
+}
+
+.ts-stagger-drop {
+  animation: tsStageRise 240ms var(--ease-entrance) 80ms both;
+}
+
+.ts-stagger-strip {
+  animation: tsStageRise 240ms var(--ease-entrance) 120ms both;
+}
+
+.ts-queue-enter {
+  animation: tsStageRise 260ms var(--ease-entrance) var(--ts-row-delay, 0ms) both;
+}
+
+.ts-status-pulse {
+  animation: tsStatusPulse 3s ease-in-out infinite;
+}
+
+.ts-drag-float {
+  animation: tsDragFloat 1.1s var(--ease-entrance) infinite;
+}
+
+.ts-modal-backdrop {
+  animation: tsStudioBackdropIn var(--dur-backdrop-in) ease-out both;
+}
+
+.ts-modal-panel {
+  animation: tsModalScaleIn var(--dur-modal-in) var(--ease-entrance) both;
+}
+
+.ts-popover-panel {
+  transform-origin: top center;
+  animation: tsPopoverUnfold var(--dur-popover) var(--ease-entrance) both;
+}
+
+.ts-toast-enter {
+  animation: tsToastSlideIn var(--dur-toast) var(--ease-entrance) both;
+}
+
+.ts-check-pop {
+  animation: tsCheckPop 260ms var(--ease-entrance) both;
+}
+
+.ts-timeline-bar-wipe {
+  animation: tsTimelineBarWipe 320ms var(--ease-entrance) var(--ts-bar-delay, 0ms) both;
+}
+
+/* Ultra-thin calibrated dark scrollbar */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(96, 165, 250, 0.45);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --light-angle: 135deg;
+  }
+
+  .ts-optical-edge-sweep,
+  .ts-optical-edge-flow,
+  .ts-optical-edge-flow-fast,
+  .ts-icon-node-shimmer,
+  .ts-nav-enter,
+  .ts-eyebrow-enter,
+  .ts-headline-line,
+  .ts-stagger-sub,
+  .ts-stagger-drop,
+  .ts-stagger-strip,
+  .ts-queue-enter,
+  .ts-status-pulse,
+  .ts-drag-float,
+  .ts-modal-backdrop,
+  .ts-modal-panel,
+  .ts-popover-panel,
+  .ts-toast-enter,
+  .ts-check-pop,
+  .ts-timeline-bar-wipe {
+    animation: none !important;
+    --light-angle: 135deg;
+  }
+
+  .ts-nav-enter,
+  .ts-eyebrow-enter,
+  .ts-headline-line,
+  .ts-stagger-sub,
+  .ts-stagger-drop,
+  .ts-stagger-strip,
+  .ts-queue-enter,
+  .ts-modal-backdrop,
+  .ts-modal-panel,
+  .ts-popover-panel,
+  .ts-toast-enter,
+  .ts-check-pop,
+  .ts-timeline-bar-wipe {
+    opacity: 1 !important;
+    transform: none !important;
+    clip-path: none !important;
+  }
+
+  .studio-tactile,
+  .m3-btn-morph,
+  .ts-arrow-nudge,
+  .ts-gear-spin,
+  .ts-collapse-grid,
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
