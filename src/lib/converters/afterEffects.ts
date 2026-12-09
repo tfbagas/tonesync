@@ -115,6 +115,378 @@ function containsPost2018RenderItem(bytes: Uint8Array, start: number, end: numbe
   return false;
 }
 
+const ASCII_ENCODER = new TextEncoder();
+const COS_SPACE = new Uint8Array([0x20]);
+const COS_DICT_OPEN = ASCII_ENCODER.encode('<<');
+const COS_DICT_CLOSE = ASCII_ENCODER.encode('>>');
+const COS_ARR_OPEN = ASCII_ENCODER.encode('[');
+const COS_ARR_CLOSE = ASCII_ENCODER.encode(']');
+
+type CosValue =
+  | { kind: 'dict'; entries: Array<{ key: string; value: CosValue }> }
+  | { kind: 'array'; items: CosValue[] }
+  | { kind: 'raw'; bytes: Uint8Array };
+
+function isCosWhitespace(b: number): boolean {
+  return b === 0x20 || b === 0x09 || b === 0x0a || b === 0x0d;
+}
+
+function isCosDelimiter(b: number): boolean {
+  return (
+    b === 0x28 || // (
+    b === 0x29 || // )
+    b === 0x3c || // <
+    b === 0x3e || // >
+    b === 0x5b || // [
+    b === 0x5d || // ]
+    b === 0x2f // /
+  );
+}
+
+/**
+ * Binary-safe Adobe CoolType/ATE COS parser for `LIST:btdk` text documents.
+ * Preserves `(...)` literal strings (raw UTF-16BE bytes + escapes) as exact byte slices.
+ */
+function parseCosRootDict(bytes: Uint8Array): Array<{ key: string; value: CosValue }> | null {
+  let pos = 0;
+  const len = bytes.length;
+
+  const skipWs = () => {
+    while (pos < len && isCosWhitespace(bytes[pos])) pos += 1;
+  };
+
+  const readName = (): string | null => {
+    skipWs();
+    if (pos >= len || bytes[pos] !== 0x2f) return null;
+    const start = pos;
+    pos += 1;
+    while (pos < len && !isCosWhitespace(bytes[pos]) && !isCosDelimiter(bytes[pos])) {
+      pos += 1;
+    }
+    if (pos === start + 1) return null;
+    return LATIN1_DECODER.decode(bytes.subarray(start, pos));
+  };
+
+  const readValue = (depth: number): CosValue | null => {
+    if (depth > 48) return null;
+    skipWs();
+    if (pos >= len) return null;
+    const b = bytes[pos];
+
+    // Dictionary: << /key val ... >>
+    if (b === 0x3c && pos + 1 < len && bytes[pos + 1] === 0x3c) {
+      pos += 2;
+      const entries: Array<{ key: string; value: CosValue }> = [];
+      while (true) {
+        skipWs();
+        if (pos + 1 < len && bytes[pos] === 0x3e && bytes[pos + 1] === 0x3e) {
+          pos += 2;
+          return { kind: 'dict', entries };
+        }
+        const key = readName();
+        if (!key) return null;
+        const value = readValue(depth + 1);
+        if (!value) return null;
+        entries.push({ key, value });
+      }
+    }
+
+    // Array: [ val ... ]
+    if (b === 0x5b) {
+      pos += 1;
+      const items: CosValue[] = [];
+      while (true) {
+        skipWs();
+        if (pos >= len) return null;
+        if (bytes[pos] === 0x5d) {
+          pos += 1;
+          return { kind: 'array', items };
+        }
+        const item = readValue(depth + 1);
+        if (!item) return null;
+        items.push(item);
+      }
+    }
+
+    // Literal byte string: (...) with balanced parens & backslash escapes
+    if (b === 0x28) {
+      const start = pos;
+      pos += 1;
+      let parenDepth = 1;
+      while (pos < len && parenDepth > 0) {
+        const ch = bytes[pos];
+        if (ch === 0x5c) {
+          pos += 2;
+          continue;
+        }
+        if (ch === 0x28) parenDepth += 1;
+        else if (ch === 0x29) parenDepth -= 1;
+        pos += 1;
+      }
+      if (parenDepth !== 0) return null;
+      return { kind: 'raw', bytes: bytes.subarray(start, pos) };
+    }
+
+    // Name token: /Name
+    if (b === 0x2f) {
+      const start = pos;
+      pos += 1;
+      while (pos < len && !isCosWhitespace(bytes[pos]) && !isCosDelimiter(bytes[pos])) {
+        pos += 1;
+      }
+      if (pos === start + 1) return null;
+      return { kind: 'raw', bytes: bytes.subarray(start, pos) };
+    }
+
+    // Atom: number, boolean, etc.
+    const start = pos;
+    while (pos < len && !isCosWhitespace(bytes[pos]) && !isCosDelimiter(bytes[pos])) {
+      pos += 1;
+    }
+    if (pos === start) return null;
+    return { kind: 'raw', bytes: bytes.subarray(start, pos) };
+  };
+
+  const entries: Array<{ key: string; value: CosValue }> = [];
+  while (true) {
+    skipWs();
+    if (pos >= len) break;
+    const key = readName();
+    if (!key) return null;
+    const value = readValue(0);
+    if (!value) return null;
+    entries.push({ key, value });
+  }
+  return entries.length > 0 ? entries : null;
+}
+
+function serializeCosRootDict(entries: Array<{ key: string; value: CosValue }>): Uint8Array<ArrayBuffer> {
+  const parts: Uint8Array[] = [];
+
+  const emit = (token: Uint8Array) => {
+    parts.push(COS_SPACE, token);
+  };
+
+  const emitValue = (val: CosValue) => {
+    if (val.kind === 'raw') {
+      emit(val.bytes);
+      return;
+    }
+    if (val.kind === 'array') {
+      emit(COS_ARR_OPEN);
+      for (const item of val.items) emitValue(item);
+      emit(COS_ARR_CLOSE);
+      return;
+    }
+    emit(COS_DICT_OPEN);
+    for (const entry of val.entries) {
+      emit(ASCII_ENCODER.encode(entry.key));
+      emitValue(entry.value);
+    }
+    emit(COS_DICT_CLOSE);
+  };
+
+  for (const entry of entries) {
+    emit(ASCII_ENCODER.encode(entry.key));
+    emitValue(entry.value);
+  }
+  return concatUint8Arrays(parts);
+}
+
+function cosRawText(val: CosValue | undefined): string | null {
+  if (!val || val.kind !== 'raw') return null;
+  return LATIN1_DECODER.decode(val.bytes);
+}
+
+function cosNumericKey(key: string): number | null {
+  if (!/^\/\d+$/.test(key)) return null;
+  return Number(key.slice(1));
+}
+
+function cosDictGet(
+  entries: Array<{ key: string; value: CosValue }>,
+  key: string
+): { key: string; value: CosValue } | undefined {
+  return entries.find((e) => e.key === key);
+}
+
+function containsUtf16DvaMarker(bytes: Uint8Array): boolean {
+  // UTF-16BE "DVA": 0x00 0x44 0x00 0x56 0x00 0x41
+  for (let i = 0; i + 6 <= bytes.length; i++) {
+    if (
+      bytes[i] === 0x00 &&
+      bytes[i + 1] === 0x44 &&
+      bytes[i + 2] === 0x00 &&
+      bytes[i + 3] === 0x56 &&
+      bytes[i + 4] === 0x00 &&
+      bytes[i + 5] === 0x41
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Checks whether a `LIST:btdk` payload (after the 4-byte `btdk` listType) contains
+ * AE 2022+ Universal Text Engine / CoolType COS v12+ fields or Variable Font axes
+ * that crash AE CC 2018's "Character Palette" plug-in.
+ */
+function hasPost2018BtdkFeatures(payload: Uint8Array, targetMajor = 15): boolean {
+  if (payload.length < 16) return false;
+  let off = 0;
+  while (off < payload.length && isCosWhitespace(payload[off])) off += 1;
+  if (
+    off + 3 > payload.length ||
+    payload[off] !== 0x2f ||
+    payload[off + 1] !== 0x39 ||
+    payload[off + 2] !== 0x38
+  ) {
+    return false;
+  }
+  const maxSchema = targetMajor < 16 ? 9 : 11;
+  const headerSlice = LATIN1_DECODER.decode(payload.subarray(off, Math.min(payload.length, off + 32)));
+  const schemaMatch = /^\/98\s*<<\s*\/0\s+(\d+)\s*>>/.exec(headerSlice);
+  if (schemaMatch && Number(schemaMatch[1]) > maxSchema) {
+    return true;
+  }
+  const text = LATIN1_DECODER.decode(payload);
+  return /\/CoolTypeFont\s*\/0\s*<<[^>]*?\/4\s*\[/.test(text);
+}
+
+/**
+ * Down-converts AE 2022–2025 `LIST:btdk` CoolType/ATE COS text documents to a legacy-safe
+ * schema for <= AE 2021 (and strictly CC 2018 ATE v9 for targetMajor < 16), preventing
+ * `crash occurred while invoking plug-in "Character Palette"` while preserving all UTF-16BE
+ * text content, font names, sizes, colors, and CC 2018 character/paragraph attributes.
+ */
+function sanitizeLegacyBtdkPayload(
+  payload: Uint8Array,
+  targetMajor: number
+): Uint8Array<ArrayBuffer> | null {
+  if (!hasPost2018BtdkFeatures(payload, targetMajor)) return null;
+  const rootEntries = parseCosRootDict(payload);
+  if (!rootEntries) return null;
+
+  const isPre2019 = targetMajor < 16;
+  const maxSchemaVersion = isPre2019 ? 9 : 11;
+  const targetDvaMajor = isPre2019 ? '4' : '5';
+  let changed = false;
+
+  const filterKeys = (
+    entries: Array<{ key: string; value: CosValue }>,
+    shouldDrop: (key: string, numericKey: number | null) => boolean
+  ) => {
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const k = entries[i].key;
+      if (shouldDrop(k, cosNumericKey(k))) {
+        entries.splice(i, 1);
+        changed = true;
+      }
+    }
+  };
+
+  // 1. Downgrade top-level ATE COS schema version (/98 << /0 13 >> -> /98 << /0 9 >>)
+  const verEntry = cosDictGet(rootEntries, '/98');
+  if (verEntry?.value.kind === 'dict') {
+    const v0 = cosDictGet(verEntry.value.entries, '/0');
+    const v0Text = cosRawText(v0?.value);
+    if (v0 && v0Text && /^\d+$/.test(v0Text) && Number(v0Text) > maxSchemaVersion) {
+      v0.value = { kind: 'raw', bytes: ASCII_ENCODER.encode(String(maxSchemaVersion)) };
+      changed = true;
+    }
+  }
+
+  // 2. Sanitize top-level /1 (DocumentObjects) post-2018 Universal Text Engine tables
+  const docObjs = cosDictGet(rootEntries, '/1');
+  if (docObjs?.value.kind === 'dict') {
+    // Strip /1 /5 (AE 2022+ Universal Text Engine shaping bitstrings + font version table)
+    filterKeys(docObjs.value.entries, (k) => k === '/5');
+
+    // Strip /1 /0 keys >= /10 (/16, /17 added after CC 2018)
+    const docSettings = cosDictGet(docObjs.value.entries, '/0');
+    if (isPre2019 && docSettings?.value.kind === 'dict') {
+      filterKeys(docSettings.value.entries, (_k, n) => n !== null && n >= 10);
+    }
+  }
+
+  // 3. Recursively sanitize CoolTypeFont, DVA version headers, StyleSheets, and glyph cache dicts
+  const sanitizeNode = (node: CosValue) => {
+    if (node.kind === 'array') {
+      for (const item of node.items) sanitizeNode(item);
+      return;
+    }
+    if (node.kind !== 'dict') return;
+
+    const entries = node.entries;
+    const tag99 = cosRawText(cosDictGet(entries, '/99')?.value);
+
+    // CoolTypeFont: strip Variable Font design axes (/4 [...]) and font version string (/5 (...))
+    if (tag99 === '/CoolTypeFont') {
+      const fontInfo = cosDictGet(entries, '/0');
+      if (fontInfo?.value.kind === 'dict') {
+        filterKeys(fontInfo.value.entries, (_k, n) => n !== null && n >= 4);
+      }
+    }
+
+    // Cached glyph run (/99 /G): strip post-2018 layout metrics (>= /24)
+    if (isPre2019 && tag99 === '/G') {
+      filterKeys(entries, (_k, n) => n !== null && n >= 24);
+    }
+
+    // DVA engine version dict: << /0 7 /1 9 /2 0 /3 (UTF-16BE "DVA") >> -> 4.0.0 (or 5.0.0)
+    const d0 = cosDictGet(entries, '/0');
+    const d1 = cosDictGet(entries, '/1');
+    const d2 = cosDictGet(entries, '/2');
+    const d3 = cosDictGet(entries, '/3');
+    const d0Text = cosRawText(d0?.value);
+    if (
+      d0 &&
+      d1 &&
+      d2 &&
+      d3?.value.kind === 'raw' &&
+      d0Text &&
+      /^\d+$/.test(d0Text) &&
+      Number(d0Text) >= 6 &&
+      containsUtf16DvaMarker(d3.value.bytes)
+    ) {
+      d0.value = { kind: 'raw', bytes: ASCII_ENCODER.encode(targetDvaMajor) };
+      d1.value = { kind: 'raw', bytes: ASCII_ENCODER.encode('0') };
+      d2.value = { kind: 'raw', bytes: ASCII_ENCODER.encode('0') };
+      changed = true;
+    }
+
+    // Character StyleSheet (has /53 fill SimplePaint & /86 SimpleCustomFeature): strip keys > /88 (/92..96)
+    const hasCharStyleSignature =
+      cosDictGet(entries, '/53')?.value.kind === 'dict' &&
+      cosDictGet(entries, '/86')?.value.kind === 'dict';
+    if (hasCharStyleSignature) {
+      filterKeys(entries, (_k, n) => n !== null && n > 88);
+    }
+
+    // Paragraph StyleSheet (has /17 array, /30 dict, /32 dict, /36): strip keys > /36 (/37..41)
+    const hasParaStyleSignature =
+      cosDictGet(entries, '/17')?.value.kind === 'array' &&
+      cosDictGet(entries, '/30')?.value.kind === 'dict' &&
+      cosDictGet(entries, '/32')?.value.kind === 'dict' &&
+      cosDictGet(entries, '/36') !== undefined;
+    if (isPre2019 && hasParaStyleSignature) {
+      filterKeys(entries, (_k, n) => n !== null && n > 36);
+    }
+
+    for (const entry of entries) {
+      sanitizeNode(entry.value);
+    }
+  };
+
+  for (const entry of rootEntries) {
+    sanitizeNode(entry.value);
+  }
+
+  if (!changed) return null;
+  return serializeCosRootDict(rootEntries);
+}
+
 function isPrintableFourCC(bytes: Uint8Array, offset: number): boolean {
   if (offset + 4 > bytes.length) return false;
   for (let i = 0; i < 4; i++) {
@@ -229,6 +601,8 @@ export function auditRifxStructure(buffer: ArrayBuffer): RifxAuditResult {
           listType !== undefined &&
           (STRIPPABLE_POST_2018_CHUNKS.has(listType) ||
             (listType === 'LItm' && containsPost2018RenderItem(bytes, dataStart + 4, dataEnd)));
+        const isPost2018Btdk =
+          listType === 'btdk' && hasPost2018BtdkFeatures(bytes.subarray(dataStart + 4, dataEnd), 15);
 
         if (isStrippableList) {
           legacyOversizedChunks.push({
@@ -241,6 +615,14 @@ export function auditRifxStructure(buffer: ArrayBuffer): RifxAuditResult {
                 ? 'AE 2023+ H.264/HDR render item stripped while preserving LIST:LRdr'
                 : 'Post-2018 metadata list stripped for <= CC 2018',
           });
+        } else if (isPost2018Btdk) {
+          legacyOversizedChunks.push({
+            tag: 'LIST:btdk',
+            offset: off,
+            size,
+            legacyMax: size,
+            reason: 'AE 2022+ CoolType/Variable Font text schema sanitized for <= AE 2021 / CC 2018',
+          });
         }
 
         if (chunkTree.length < MAX_AUDIT_TREE_ENTRIES) {
@@ -251,8 +633,12 @@ export function auditRifxStructure(buffer: ArrayBuffer): RifxAuditResult {
             offset: off,
             size,
             padded,
-            status: isStrippableList ? 'flagged' : 'ok',
-            note: isStrippableList ? 'post-2018 LIST' : undefined,
+            status: isStrippableList || isPost2018Btdk ? 'flagged' : 'ok',
+            note: isStrippableList
+              ? 'post-2018 LIST'
+              : isPost2018Btdk
+                ? 'AE 2022+ text btdk'
+                : undefined,
           });
         }
 
@@ -371,6 +757,7 @@ function normalizeLegacyCrossGenRifx(
     return null;
   }
   const rifxEnd = declaredSize + 8;
+  const isPre2019 = targetMajor < 16;
   const legacyMaxSizes = getLegacyStructMaxSizes(targetMajor);
 
   let clampedCount = 0;
@@ -389,7 +776,7 @@ function normalizeLegacyCrossGenRifx(
     // Pre-scan `LIST:LRdr` to check whether any `LIST:LItm` holds AE 2023+ H.264/HDR output modules
     // so `Rhed` item count and companion `LIST:list` stay 100% consistent when stripping them.
     let stripLegacyRenderItems = false;
-    if (parentListType === 'LRdr') {
+    if (isPre2019 && parentListType === 'LRdr') {
       let scanOff = start;
       while (scanOff + 8 <= end) {
         const sSz = view.getUint32(scanOff + 4, false);
@@ -444,11 +831,15 @@ function normalizeLegacyCrossGenRifx(
           : undefined;
 
         const isIncompatibleLrdrChild =
+          isPre2019 &&
           stripLegacyRenderItems &&
           parentListType === 'LRdr' &&
           (listType === 'LItm' || listType === 'list');
 
-        if ((listType && STRIPPABLE_POST_2018_CHUNKS.has(listType)) || isIncompatibleLrdrChild) {
+        if (
+          (isPre2019 && listType && STRIPPABLE_POST_2018_CHUNKS.has(listType)) ||
+          isIncompatibleLrdrChild
+        ) {
           strippedCount += 1;
           adjustments.push({
             tag: 'LIST',
@@ -464,7 +855,28 @@ function normalizeLegacyCrossGenRifx(
         }
 
         let newPayload: Uint8Array;
-        if (isWalkableRifxRange(sourceBytes, view, dataStart + 4, dataEnd)) {
+        if (listType === 'btdk') {
+          const sanitizedBtdk = sanitizeLegacyBtdkPayload(
+            sourceBytes.subarray(dataStart + 4, dataEnd),
+            targetMajor
+          );
+          if (sanitizedBtdk) {
+            const listTypeBytes = sourceBytes.subarray(dataStart, dataStart + 4);
+            newPayload = concatUint8Arrays([listTypeBytes, sanitizedBtdk]);
+            clampedCount += 1;
+            adjustments.push({
+              tag: 'LIST',
+              listType: 'btdk',
+              depth,
+              oldOffset: off,
+              oldSize: size,
+              newSize: newPayload.length,
+              action: 'clamped',
+            });
+          } else {
+            newPayload = sourceBytes.subarray(dataStart, dataEnd);
+          }
+        } else if (isWalkableRifxRange(sourceBytes, view, dataStart + 4, dataEnd)) {
           const listTypeBytes = sourceBytes.subarray(dataStart, dataStart + 4);
           const rebuiltChildren = rebuildRange(dataStart + 4, dataEnd, depth + 1, listType);
           if (!rebuiltChildren) return null;
@@ -482,7 +894,7 @@ function normalizeLegacyCrossGenRifx(
         chunkBuf.set(newPayload, 8);
         chunks.push(chunkBuf);
       } else {
-        if (PAIRED_UTF8_POST_2018_CHUNKS.has(tag)) {
+        if (isPre2019 && PAIRED_UTF8_POST_2018_CHUNKS.has(tag)) {
           strippedCount += 1;
           stripNextPairedUtf8 = true;
           adjustments.push({
@@ -497,7 +909,7 @@ function normalizeLegacyCrossGenRifx(
           continue;
         }
 
-        if (STRIPPABLE_POST_2018_CHUNKS.has(tag)) {
+        if (isPre2019 && STRIPPABLE_POST_2018_CHUNKS.has(tag)) {
           strippedCount += 1;
           adjustments.push({
             tag,
@@ -511,7 +923,7 @@ function normalizeLegacyCrossGenRifx(
           continue;
         }
 
-        const legacyMax = legacyMaxSizes[tag];
+        const legacyMax = isPre2019 ? legacyMaxSizes[tag] : undefined;
         let newPayload: Uint8Array;
         if (legacyMax !== undefined && size > legacyMax) {
           newPayload = sourceBytes.subarray(dataStart, dataStart + legacyMax);
@@ -566,7 +978,7 @@ function normalizeLegacyCrossGenRifx(
 
   // Strictly verify rebuilt container integrity before accepting
   const postAudit = auditRifxStructure(out.buffer);
-  if (!postAudit.integrityOk || postAudit.legacyOversizedChunks.length > 0) {
+  if (!postAudit.integrityOk || (isPre2019 && postAudit.legacyOversizedChunks.length > 0)) {
     return null;
   }
 
@@ -1023,10 +1435,11 @@ export function patchAeVersion(
   let strippedPost2018ChunksCount = 0;
   let adjustments: LegacySanitizeAdjustment[] = [];
 
-  // Cross-generation guard for ALL legacy targets (<= CC 2018 / major < 16):
-  // Runs even on previously header-patched files that still contain post-2018 chunks
-  // (e.g. 164B ldta, OCIO/HDR pcms/PwCs/pdvc/ocsp/hdrm + paired Utf8, ExEn, LRdr, LSIf, PTRE).
-  const isLegacyTarget = (containerForm === 'Egg!' || containerForm === 'AETP') && targetEntry.major < 16;
+  // Cross-generation guard for legacy targets:
+  // - <= CC 2018 (major < 16): clamps post-2018 structs (ldta 164B->148B), strips OCIO/HDR & ExEn,
+  //   sanitizes H.264 LRdr items, and down-converts AE 2022+ LIST:btdk CoolType text docs.
+  // - CC 2019..AE 2021 (major < 19): down-converts AE 2022+ LIST:btdk Universal Text Engine / Variable Font docs.
+  const isLegacyTarget = (containerForm === 'Egg!' || containerForm === 'AETP') && targetEntry.major < 19;
 
   if (isLegacyTarget) {
     const normalized = normalizeLegacyCrossGenRifx(finalBytes, targetEntry.major);
@@ -1067,9 +1480,10 @@ export function patchAeVersion(
   const clampedByTag = new Map<string, LegacySanitizeAdjustment[]>();
   for (const adj of adjustments) {
     if (adj.action === 'clamped') {
-      const list = clampedByTag.get(adj.tag) ?? [];
+      const key = adj.listType ? `${adj.tag}:${adj.listType}` : adj.tag;
+      const list = clampedByTag.get(key) ?? [];
       list.push(adj);
-      clampedByTag.set(adj.tag, list);
+      clampedByTag.set(key, list);
     }
   }
   const annotatedTree: RifxChunkAuditEntry[] = finalAudit.chunkTree.map((entry) => {
@@ -1090,13 +1504,17 @@ export function patchAeVersion(
         note: `svap aligned (${patchedVersionString})`,
       };
     }
-    const clampQueue = clampedByTag.get(entry.tag);
+    const lookupKey = entry.listType ? `${entry.tag}:${entry.listType}` : entry.tag;
+    const clampQueue = clampedByTag.get(lookupKey);
     if (clampQueue && clampQueue.length > 0) {
       const adj = clampQueue.shift()!;
       return {
         ...entry,
         status: 'clamped',
-        note: `clamped ${adj.oldSize}B -> ${adj.newSize}B for <= CC 2018`,
+        note:
+          entry.listType === 'btdk'
+            ? `sanitized text btdk ${adj.oldSize}B -> ${adj.newSize}B`
+            : `clamped ${adj.oldSize}B -> ${adj.newSize}B for <= CC 2018`,
       };
     }
     return entry;

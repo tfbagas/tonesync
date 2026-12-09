@@ -611,3 +611,132 @@ test('Cross-generation AE 2025 -> CC 2018 normalizes oversized post-2018 RIFX st
   assert.ok(jumpWarnings.some((w) => w.severity === 'warning' && w.message.includes('(33 :: 5)')));
   assert.ok(jumpWarnings.some((w) => w.message.includes('AE 2024') && w.message.includes('AE 2020')));
 });
+
+test('AE 2022+ LIST:btdk CoolType/Variable Font text layers sanitize cleanly for CC 2018 and AE 2020 while preserving UTF-16BE text & font', async () => {
+  const enc = new TextEncoder();
+  const makeUtf16Cos = (str: string) => {
+    const out = [0x28, 0xfe, 0xff]; // "(" + UTF-16BE BOM
+    for (let i = 0; i < str.length; i++) {
+      const code = str.charCodeAt(i);
+      const hi = (code >>> 8) & 0xff;
+      const lo = code & 0xff;
+      for (const b of [hi, lo]) {
+        if (b === 0x28 || b === 0x29 || b === 0x5c) out.push(0x5c);
+        out.push(b);
+      }
+    }
+    out.push(0x29); // ")"
+    return new Uint8Array(out);
+  };
+  const concat = (parts: Array<string | Uint8Array>) => {
+    const bufs = parts.map((p) => (typeof p === 'string' ? enc.encode(p) : p));
+    const total = bufs.reduce((s, b) => s + b.length, 0);
+    const res = new Uint8Array(total);
+    let o = 0;
+    for (const b of bufs) {
+      res.set(b, o);
+      o += b.length;
+    }
+    return res;
+  };
+  const makeChunk = (tag: string, payload: Uint8Array) => {
+    const pad = payload.length % 2;
+    const out = new Uint8Array(8 + payload.length + pad);
+    out.set(enc.encode(tag), 0);
+    new DataView(out.buffer).setUint32(4, payload.length, false);
+    out.set(payload, 8);
+    return out;
+  };
+  const makeList = (listType: string, children: Uint8Array[]) => {
+    const body = concat([listType, ...children]);
+    return makeChunk('LIST', body);
+  };
+
+  // Authentic AE 2025 CoolType COS v13 btdk payload with Variable Font axes (/4 [...]),
+  // font version (/5 (...)), DVA 7.9.0, Universal Text Engine /1 /5 [...], style keys /92..96, para keys /37..41,
+  // and UTF-16BE text containing escaped parens "(TFBAGAS)"!
+  const btdkCos = concat([
+    ' /98 << /0 13 >> /0 << /1 << /0 [ << /0 << /99 /CoolTypeFont /0 << /0 ',
+    makeUtf16Cos('BricolageGrotesque-Bold'),
+    ' /2 1 /4 [ 917504 45875200 6553600 ] /5 ',
+    makeUtf16Cos('Version 1.001;gftools'),
+    ' >> >> >> ] >> /5 << /0 [ << /0 << /0 ',
+    makeUtf16Cos('Normal RGB'),
+    ' /6 << /0 0 /1 78.0 /53 << /99 /SimplePaint /0 << /0 1 /1 [ 1.0 1.0 1.0 1.0 ] >> >> /86 << /99 /SimpleCustomFeature >> /87 100.0 /88 true /92 0.0 /93 0.0 /94 0.0 /95 << /0 0.0 /1 0 >> /96 true >> >> >> ] >> /6 << /0 [ << /0 << /0 ',
+    makeUtf16Cos('Normal RGB'),
+    ' /5 << /0 0 /17 [ .8 1.0 1.33 ] /30 << >> /32 << >> /36 /nil /37 0 /38 false /39 0 /40 2 /41 0 >> >> >> ] >> >> /1 << /4 << /0 7 /1 9 /2 0 /3 ',
+    makeUtf16Cos('DVA'),
+    ' >> /0 << /1 0 /16 false /17 0 >> /5 [ << /0 0 /1 << /0 7 /1 9 /2 0 /3 ',
+    makeUtf16Cos('DVA'),
+    ' >> /2 (00001000) /3 (00110) >> ] /1 [ << /0 << /0 ',
+    makeUtf16Cos('(TFBAGAS)\r'),
+    ' /6 << /0 [ << /0 << /0 << /6 << /0 0 /1 78.0 /53 << /99 /SimplePaint /0 << /0 1 /1 [ 1.0 1.0 1.0 1.0 ] >> >> /86 << /99 /SimpleCustomFeature >> /88 true /92 0.0 /96 true >> >> >> /1 10 >> ] >> >> /1 << /4 << /0 7 /1 9 /2 0 /3 ',
+    makeUtf16Cos('DVA'),
+    ' >> /2 [ << /99 /G /1 [ 0.0 -64.0 357.0 26.0 ] /24 0 /25 -64.0 /26 26.0 /23 true >> ] >> >> ] >>',
+  ]);
+  const btdkList = makeChunk('LIST', concat(['btdk', btdkCos]));
+
+  const pf25 = encodeAeFileVersionWord(25, 0);
+  const headPayload = new Uint8Array(20);
+  const hv = new DataView(headPayload.buffer);
+  hv.setUint32(0, encodeAeFormatWord0(0x60, 0x0009), false);
+  hv.setUint32(4, pf25, false);
+
+  const layer = makeList('Layr', [makeList('tdgp', [makeList('btds', [btdkList])])]);
+  const fold = makeList('Fold', [makeList('Item', [layer])]);
+  const body = concat([makeChunk('head', headPayload), fold]);
+  const full = new Uint8Array(12 + body.length);
+  full.set(enc.encode('RIFX'), 0);
+  new DataView(full.buffer).setUint32(4, 4 + body.length, false);
+  full.set(enc.encode('Egg!'), 8);
+  full.set(body, 12);
+
+  // Audit flags AE 2022+ btdk
+  const preAudit = auditRifxStructure(full.buffer);
+  assert.equal(preAudit.integrityOk, true);
+  assert.ok(preAudit.legacyOversizedChunks.some((c) => c.tag === 'LIST:btdk'));
+
+  // AE 2024 keeps btdk untouched
+  const modern = patchAeVersion(full.buffer, 'Text2025.aep', 'aep', '2024');
+  assert.equal(modern.updatedDebug?.normalizedLegacyChunksCount, 0);
+  assert.equal((await modern.blob.arrayBuffer()).byteLength, full.byteLength);
+
+  // AE CC 2018 sanitizes btdk to ATE v9, strips variable font axes /4 & /5, /1 /5, /92..96, /37..41, /24..26
+  const legacy = patchAeVersion(full.buffer, 'Text2025.aep', 'aep', '2018');
+  assert.equal(legacy.updatedDebug?.normalizedLegacyChunksCount, 1);
+  assert.equal(legacy.updatedDebug?.rifxIntegrityOk, true);
+  assert.ok(
+    legacy.updatedDebug?.rifxChunkTree?.some(
+      (c) => c.listType === 'btdk' && c.status === 'clamped' && c.note?.includes('sanitized text btdk')
+    )
+  );
+
+  const legacyBuf = await legacy.blob.arrayBuffer();
+  const postAudit = auditRifxStructure(legacyBuf);
+  assert.equal(postAudit.integrityOk, true);
+  assert.equal(postAudit.legacyOversizedChunks.length, 0);
+  assert.equal(new DataView(legacyBuf).getUint32(4, false) + 8, legacyBuf.byteLength);
+
+  const latin1 = new TextDecoder('latin1').decode(new Uint8Array(legacyBuf));
+  assert.ok(latin1.includes('/98 << /0 9 >>'), 'Schema should be downgraded to ATE v9');
+  assert.ok(!latin1.includes('/98 << /0 13 >>'));
+  assert.ok(!latin1.includes('917504'), 'Variable font axes /4 must be stripped');
+  assert.ok(!latin1.includes('gftools'), 'Font version /5 must be stripped');
+  assert.ok(!latin1.includes('00001000'), 'Universal Text Engine /1 /5 shaping table must be stripped');
+  assert.ok(!latin1.includes('/92 0.0'), 'Post-2018 style key /92 must be stripped');
+  assert.ok(!latin1.includes('/37 0'), 'Post-2018 para key /37 must be stripped');
+  assert.ok(!latin1.includes('/24 0'), 'Post-2018 glyph cache key /24 must be stripped');
+  assert.ok(latin1.includes('/0 4 /1 0 /2 0'), 'DVA engine version should be downgraded to 4.0.0');
+  // Preserve UTF-16BE text (including escaped parens), font name, size, and fill color byte-for-byte
+  assert.ok(latin1.includes('B\x00r\x00i\x00c\x00o\x00l\x00a\x00g\x00e'));
+  assert.ok(latin1.includes('\\(\x00T\x00F\x00B\x00A\x00G\x00A\x00S\x00\\)'));
+  assert.ok(latin1.includes('/1 78.0'));
+  assert.ok(latin1.includes('[ 1.0 1.0 1.0 1.0 ]'));
+
+  // AE 2020 (< AE 2022) also strips Variable Font axes & downgrades schema to ATE v11
+  const ae2020 = patchAeVersion(full.buffer, 'Text2025.aep', 'aep', '2020');
+  assert.equal(ae2020.updatedDebug?.normalizedLegacyChunksCount, 1);
+  const ae2020Text = new TextDecoder('latin1').decode(new Uint8Array(await ae2020.blob.arrayBuffer()));
+  assert.ok(ae2020Text.includes('/98 << /0 11 >>'));
+  assert.ok(!ae2020Text.includes('917504'));
+});

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tonesync-shell-v4';
+const CACHE_NAME = 'tonesync-shell-v5';
 const PRECACHE_URLS = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', (event) => {
