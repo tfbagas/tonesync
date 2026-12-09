@@ -991,7 +991,11 @@ function DetailAuditPane({
             </div>
             <div className="font-tech-compact text-[11.5px] text-[#7E828F]">
               {aeDebug
-                ? `form ${aeDebug.containerForm} · head @ 0x${aeDebug.headTagOffset.toString(16).toUpperCase()} (${aeDebug.headChunkSize} B)`
+                ? `form ${aeDebug.containerForm} · head @ 0x${aeDebug.headTagOffset.toString(16).toUpperCase()} (${aeDebug.headChunkSize} B)${
+                    aeDebug.svapTagOffset !== undefined
+                      ? ` · svap @ 0x${aeDebug.svapTagOffset.toString(16).toUpperCase()} (${aeDebug.svapChunkSize ?? 4} B)`
+                      : ''
+                  }${aeDebug.rifxDeclaredSize ? ` · RIFX ${aeDebug.rifxDeclaredSize} B` : ''}`
                 : info.prMeta
                   ? `${info.prMeta.wasGzipped ? 'Gzip (1F 8B)' : 'Plain UTF-8 XML'} · offset ${info.prMeta.xmlVersionOffset}`
                   : fileName}
@@ -1012,11 +1016,21 @@ function DetailAuditPane({
 
         {aeDebug ? (
           <div className="overflow-hidden rounded-lg border border-white/[0.08] bg-[#0F1013] font-mono text-xs">
-            <div className="flex items-center justify-between border-b border-white/[0.07] bg-[#16171C] px-3 py-2 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] bg-[#16171C] px-3 py-2 text-[11px]">
               <span className="truncate text-[#CBD5E1]">
-                {fileName} · {aeDebug.containerForm}/head ({aeDebug.decodedVersionString})
+                {fileName} · {aeDebug.containerForm}/head @ 0x
+                {aeDebug.headTagOffset.toString(16).toUpperCase()} ({aeDebug.headChunkSize} B)
+                {aeDebug.svapTagOffset !== undefined
+                  ? ` · svap @ 0x${aeDebug.svapTagOffset.toString(16).toUpperCase()} (${aeDebug.svapChunkSize ?? 4} B)`
+                  : ''}
               </span>
-              <span className="text-emerald-400">{aeDebug.detectionSource}</span>
+              <span
+                className={
+                  aeDebug.rifxIntegrityOk === false ? 'text-amber-300' : 'text-emerald-400'
+                }
+              >
+                {aeDebug.rifxIntegrityOk === false ? 'chunk bounds warn' : aeDebug.detectionSource}
+              </span>
             </div>
 
             <div className="divide-y divide-white/[0.05]">
@@ -1062,7 +1076,9 @@ function DetailAuditPane({
               {aeDebug.svapDataOffset !== undefined && aeDebug.rawSvapWord !== undefined && (
                 <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[11.5px]">
                   <div className="flex items-center gap-2">
-                    <span className="w-16 shrink-0 text-[#5B5F6C]">svap</span>
+                    <span className="w-28 shrink-0 text-[#5B5F6C]">
+                      svap @0x{(aeDebug.svapTagOffset ?? aeDebug.svapDataOffset - 8).toString(16).toUpperCase()} ({aeDebug.svapChunkSize ?? 4} B)
+                    </span>
                     <span className="text-[#CBD5E1]">{formatHexWord32(aeDebug.rawSvapWord)}</span>
                     {aeDebug.patchedSvapWord !== undefined &&
                       aeDebug.patchedSvapWord !== aeDebug.rawSvapWord && (
@@ -1072,6 +1088,32 @@ function DetailAuditPane({
                       )}
                   </div>
                   <span className="text-[#7E828F]">Saved-By App PF_VERSION</span>
+                </div>
+              )}
+
+              {aeDebug.normalizedLegacyChunksCount !== undefined &&
+                aeDebug.normalizedLegacyChunksCount > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-500/[0.06] px-3 py-2 text-[11.5px] text-emerald-300">
+                    <span>
+                      Normalized {aeDebug.normalizedLegacyChunksCount} oversized post-2018 struct
+                      chunk{aeDebug.normalizedLegacyChunksCount === 1 ? '' : 's'} with recalculated
+                      LIST/RIFX uint32 lengths.
+                    </span>
+                  </div>
+                )}
+
+              {aeDebug.legacyOversizedChunks && aeDebug.legacyOversizedChunks.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-500/[0.08] px-3 py-2 text-[11.5px] text-amber-200">
+                  <span>
+                    Post-2018 oversized chunks:{' '}
+                    {aeDebug.legacyOversizedChunks
+                      .slice(0, 4)
+                      .map((c) => `${c.tag}@0x${c.offset.toString(16).toUpperCase()} (${c.size}B > ${c.legacyMax}B)`)
+                      .join(', ')}
+                    {aeDebug.legacyOversizedChunks.length > 4
+                      ? ` +${aeDebug.legacyOversizedChunks.length - 4} more`
+                      : ''}
+                  </span>
                 </div>
               )}
             </div>

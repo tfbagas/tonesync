@@ -2,6 +2,7 @@ import {
   type AdobeVersionId,
   type ConvertResult,
   type HeadHexDebug,
+  type LegacyChunkRisk,
   type OutputNamingPattern,
   type ParsedProjectInfo,
   type SupportedFileKind,
@@ -25,7 +26,186 @@ const MAGIC_EGG = [0x45, 0x67, 0x67, 0x21] as const; // "Egg!" (.aep)
 const MAGIC_FAFX = [0x46, 0x61, 0x46, 0x58] as const; // "FaFX" (.ffx)
 const TAG_HEAD = [0x68, 0x65, 0x61, 0x64] as const; // "head"
 const TAG_SVAP = [0x73, 0x76, 0x61, 0x70] as const; // "svap"
+const TAG_LIST = [0x4c, 0x49, 0x53, 0x54] as const; // "LIST"
 const LATIN1_DECODER = new TextDecoder('latin1');
+
+// Max fixed-struct payload sizes accepted safely by AE CC 2018 (v15) and older readers
+const LEGACY_STRUCT_MAX_SIZES: Record<string, number> = {
+  head: 20,
+  cdta: 160,
+  ldta: 144,
+  idta: 38,
+};
+
+function readTagAscii(bytes: Uint8Array, offset: number): string {
+  return String.fromCharCode(
+    bytes[offset],
+    bytes[offset + 1],
+    bytes[offset + 2],
+    bytes[offset + 3]
+  );
+}
+
+interface RifxAuditResult {
+  rifxDeclaredSize: number;
+  rifxEnd: number;
+  integrityOk: boolean;
+  legacyOversizedChunks: LegacyChunkRisk[];
+}
+
+/**
+ * Recursively walks RIFX & nested LIST chunks to verify exact `uint32` sizes,
+ * 2-byte IFF padding bounds, and post-2018 oversized struct chunks that trigger (33 :: 5).
+ */
+export function auditRifxStructure(buffer: ArrayBuffer): RifxAuditResult {
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  if (bytes.length < 12 || !matchesBytes(bytes, 0, MAGIC_RIFX)) {
+    return { rifxDeclaredSize: 0, rifxEnd: 0, integrityOk: false, legacyOversizedChunks: [] };
+  }
+
+  const rifxDeclaredSize = view.getUint32(4, false);
+  const rifxEnd = Math.min(bytes.length, rifxDeclaredSize + 8);
+  let integrityOk = rifxDeclaredSize >= 4 && rifxDeclaredSize + 8 <= bytes.length;
+  const legacyOversizedChunks: LegacyChunkRisk[] = [];
+
+  const walkRange = (start: number, end: number, depth: number) => {
+    if (depth > 32) {
+      integrityOk = false;
+      return;
+    }
+    let off = start;
+    while (off + 8 <= end) {
+      const size = view.getUint32(off + 4, false);
+      const dataStart = off + 8;
+      const dataEnd = dataStart + size;
+      const paddedEnd = dataEnd + (size % 2);
+      if (dataEnd > end || paddedEnd > bytes.length) {
+        integrityOk = false;
+        return;
+      }
+
+      if (matchesBytes(bytes, off, TAG_LIST) && size >= 4) {
+        walkRange(dataStart + 4, dataEnd, depth + 1);
+      } else {
+        const tag = readTagAscii(bytes, off);
+        const legacyMax = LEGACY_STRUCT_MAX_SIZES[tag];
+        if (legacyMax !== undefined && size > legacyMax) {
+          legacyOversizedChunks.push({ tag, offset: off, size, legacyMax });
+        }
+      }
+
+      if (paddedEnd <= off) {
+        integrityOk = false;
+        return;
+      }
+      off = paddedEnd;
+    }
+    if (off !== end && off !== end + 1) {
+      integrityOk = false;
+    }
+  };
+
+  if (integrityOk) {
+    walkRange(12, rifxEnd, 0);
+  }
+
+  return { rifxDeclaredSize, rifxEnd, integrityOk, legacyOversizedChunks };
+}
+
+function concatUint8Arrays(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
+  let total = 0;
+  for (const p of parts) total += p.length;
+  const out = new Uint8Array(new ArrayBuffer(total));
+  let offset = 0;
+  for (const p of parts) {
+    out.set(p, offset);
+    offset += p.length;
+  }
+  return out;
+}
+
+/**
+ * Rebuilds a RIFX container recursively so oversized post-2018 struct chunks
+ * (`head`, `cdta`, `ldta`, `idta`) are clamped cleanly to <= CC 2018 limits with
+ * exact recalculated `uint32` LIST/RIFX chunk sizes and 2-byte IFF padding.
+ */
+function normalizeLegacyCrossGenRifx(
+  sourceBytes: Uint8Array<ArrayBuffer>
+): { bytes: Uint8Array<ArrayBuffer>; normalizedCount: number } | null {
+  const view = new DataView(sourceBytes.buffer, sourceBytes.byteOffset, sourceBytes.byteLength);
+  const audit = auditRifxStructure(sourceBytes.buffer);
+  if (!audit.integrityOk || audit.legacyOversizedChunks.length === 0) {
+    return null;
+  }
+
+  let normalizedCount = 0;
+
+  const rebuildRange = (start: number, end: number, depth: number): Uint8Array | null => {
+    if (depth > 32) return null;
+    const chunks: Uint8Array[] = [];
+    let off = start;
+    while (off + 8 <= end) {
+      const size = view.getUint32(off + 4, false);
+      const dataStart = off + 8;
+      const dataEnd = dataStart + size;
+      const paddedEnd = dataEnd + (size % 2);
+      if (dataEnd > end || paddedEnd > sourceBytes.length) return null;
+
+      let newPayload: Uint8Array;
+      if (matchesBytes(sourceBytes, off, TAG_LIST) && size >= 4) {
+        const listType = sourceBytes.subarray(dataStart, dataStart + 4);
+        const rebuiltChildren = rebuildRange(dataStart + 4, dataEnd, depth + 1);
+        if (!rebuiltChildren) return null;
+        newPayload = concatUint8Arrays([listType, rebuiltChildren]);
+      } else {
+        const tag = readTagAscii(sourceBytes, off);
+        const legacyMax = LEGACY_STRUCT_MAX_SIZES[tag];
+        if (legacyMax !== undefined && size > legacyMax) {
+          newPayload = sourceBytes.subarray(dataStart, dataStart + legacyMax);
+          normalizedCount += 1;
+        } else {
+          newPayload = sourceBytes.subarray(dataStart, dataEnd);
+        }
+      }
+
+      const pad = newPayload.length % 2;
+      const chunkBuf = new Uint8Array(8 + newPayload.length + pad);
+      const chunkView = new DataView(chunkBuf.buffer);
+      chunkBuf.set(sourceBytes.subarray(off, off + 4), 0);
+      chunkView.setUint32(4, newPayload.length, false);
+      chunkBuf.set(newPayload, 8);
+      chunks.push(chunkBuf);
+
+      off = paddedEnd;
+    }
+
+    if (off !== end && off !== end + 1) return null;
+    return concatUint8Arrays(chunks);
+  };
+
+  const rebuiltBody = rebuildRange(12, audit.rifxEnd, 0);
+  if (!rebuiltBody || normalizedCount === 0) return null;
+
+  const trailingBytes = sourceBytes.subarray(audit.rifxEnd);
+  const newRifxPayloadSize = 4 + rebuiltBody.length;
+  const out = new Uint8Array(new ArrayBuffer(12 + rebuiltBody.length + trailingBytes.length));
+  const outView = new DataView(out.buffer);
+  out.set(sourceBytes.subarray(0, 12), 0);
+  outView.setUint32(4, newRifxPayloadSize, false);
+  out.set(rebuiltBody, 12);
+  if (trailingBytes.length > 0) {
+    out.set(trailingBytes, 12 + rebuiltBody.length);
+  }
+
+  // Strictly verify rebuilt container integrity before accepting
+  const postAudit = auditRifxStructure(out.buffer);
+  if (!postAudit.integrityOk || postAudit.legacyOversizedChunks.length > 0) {
+    return null;
+  }
+
+  return { bytes: out, normalizedCount };
+}
 
 function matchesBytes(bytes: Uint8Array, offset: number, expected: readonly number[]): boolean {
   if (offset + expected.length > bytes.length) return false;
@@ -37,8 +217,11 @@ function matchesBytes(bytes: Uint8Array, offset: number, expected: readonly numb
 
 interface RifxHeaderLocations {
   containerForm: 'Egg!' | 'FaFX';
+  rifxDeclaredSize: number;
   headTagOffset: number;
   headChunkSize: number;
+  svapTagOffset?: number;
+  svapChunkSize?: number;
   svapDataOffset?: number;
 }
 
@@ -63,25 +246,40 @@ function locateRifxHeaders(buffer: ArrayBuffer): RifxHeaderLocations {
     throw new Error('Invalid After Effects file: expected "Egg!" (.aep) or "FaFX" (.ffx) form header.');
   }
 
+  const rifxDeclaredSize = view.getUint32(4, false);
+  const containerEnd =
+    rifxDeclaredSize >= 4 && rifxDeclaredSize + 8 <= bytes.length
+      ? rifxDeclaredSize + 8
+      : bytes.length;
+
   let headTagOffset = -1;
   let headChunkSize = 0;
+  let svapTagOffset: number | undefined;
+  let svapChunkSize: number | undefined;
   let svapDataOffset: number | undefined;
 
   let offset = 12;
-  while (offset + 8 <= bytes.length) {
+  while (offset + 8 <= containerEnd) {
     const chunkSize = view.getUint32(offset + 4, false);
-    if (matchesBytes(bytes, offset, TAG_SVAP) && chunkSize === 4 && offset + 12 <= bytes.length) {
+    if (matchesBytes(bytes, offset, TAG_SVAP) && chunkSize === 4 && offset + 12 <= containerEnd) {
+      svapTagOffset = offset;
+      svapChunkSize = chunkSize;
       svapDataOffset = offset + 8;
-    } else if (matchesBytes(bytes, offset, TAG_HEAD)) {
-      if (offset + 8 + chunkSize > bytes.length || chunkSize < 12) {
+    } else if (matchesBytes(bytes, offset, TAG_HEAD) && headTagOffset === -1) {
+      if (offset + 8 + chunkSize > containerEnd || chunkSize < 12) {
         throw new Error(`Corrupt "head" chunk at offset 0x${offset.toString(16)} (size ${chunkSize}).`);
       }
       headTagOffset = offset;
       headChunkSize = chunkSize;
+    }
+
+    // Stop once both head and svap are found (or after scanning past initial header chunks)
+    if (headTagOffset !== -1 && (svapDataOffset !== undefined || offset > 512)) {
       break;
     }
+
     const paddedSize = chunkSize + (chunkSize % 2);
-    if (paddedSize <= 0 || offset + 8 + paddedSize > bytes.length) {
+    if (paddedSize <= 0 || offset + 8 + paddedSize > containerEnd) {
       break;
     }
     offset += 8 + paddedSize;
@@ -105,7 +303,15 @@ function locateRifxHeaders(buffer: ArrayBuffer): RifxHeaderLocations {
     throw new Error('Could not locate "head" chunk inside RIFX container.');
   }
 
-  return { containerForm, headTagOffset, headChunkSize, svapDataOffset };
+  return {
+    containerForm,
+    rifxDeclaredSize,
+    headTagOffset,
+    headChunkSize,
+    svapTagOffset,
+    svapChunkSize,
+    svapDataOffset,
+  };
 }
 
 interface XmpVersionHint {
@@ -310,12 +516,21 @@ export function inspectAfterEffectsBuffer(
   buffer: ArrayBuffer,
   kind: Extract<SupportedFileKind, 'aep' | 'ffx'>
 ): ParsedProjectInfo {
-  const { containerForm, headTagOffset, headChunkSize, svapDataOffset } = locateRifxHeaders(buffer);
+  const {
+    containerForm,
+    rifxDeclaredSize,
+    headTagOffset,
+    headChunkSize,
+    svapTagOffset,
+    svapChunkSize,
+    svapDataOffset,
+  } = locateRifxHeaders(buffer);
   const headDataOffset = headTagOffset + 8;
   const versionWordOffset = headDataOffset + 4;
   const bytes = new Uint8Array(buffer);
   const view = new DataView(buffer);
 
+  const rifxAudit = auditRifxStructure(buffer);
   const detected = detectAeVersion(buffer, headDataOffset, containerForm);
   const previewLen = Math.min(headChunkSize, bytes.length - headDataOffset);
   const rawBytes = Array.from(bytes.subarray(headDataOffset, headDataOffset + previewLen));
@@ -325,12 +540,17 @@ export function inspectAfterEffectsBuffer(
 
   const aeDebug: HeadHexDebug = {
     containerForm,
+    rifxDeclaredSize,
+    rifxIntegrityOk: rifxAudit.integrityOk,
     headTagOffset,
     headChunkSize,
     headDataOffset,
     versionWordOffset,
+    svapTagOffset,
+    svapChunkSize,
     svapDataOffset,
     rawSvapWord,
+    legacyOversizedChunks: rifxAudit.legacyOversizedChunks,
     rawBytes,
     rawWord0: detected.rawWord0,
     rawVersionWord: detected.rawVersionWord,
@@ -374,7 +594,15 @@ export function patchAeVersion(
       : namingPatternOrOptions;
   const namingPattern = options.namingPattern ?? 'append-tag';
 
-  const { containerForm, headTagOffset, headChunkSize, svapDataOffset } = locateRifxHeaders(buffer);
+  const {
+    containerForm,
+    rifxDeclaredSize,
+    headTagOffset,
+    headChunkSize,
+    svapTagOffset,
+    svapChunkSize,
+    svapDataOffset,
+  } = locateRifxHeaders(buffer);
   const headDataOffset = headTagOffset + 8;
   const versionWordOffset = headDataOffset + 4;
 
@@ -394,40 +622,71 @@ export function patchAeVersion(
 
   if (containerForm === 'FaFX') {
     // FaFX `.ffx`: W1 = formatByte, W2 = formatRev (W0=3 and W3=flags stay intact)
+    if (headDataOffset + 12 > headDataOffset + headChunkSize) {
+      throw new Error('FaFX "head" chunk is too short to patch version words safely.');
+    }
     outView.setUint32(headDataOffset + 4, targetEntry.formatByte, false);
     outView.setUint32(headDataOffset + 8, targetEntry.formatRev, false);
     patchedVersionWord = targetEntry.formatByte;
     patchedVersionString = `0x${formatHexByte(targetEntry.formatByte)} rev ${targetEntry.formatRev}`;
   } else {
-    // Egg! `.aep`: W0 = (formatByte << 16) | formatRev, W1 = PF_VERSION, and align `svap` if present
+    // Egg! `.aep`: patch W0 & W1 strictly in-place within `headChunkSize` bounds
+    if (headDataOffset + 8 > headDataOffset + headChunkSize) {
+      throw new Error('Egg! "head" chunk is too short to patch version words safely.');
+    }
     patchedWord0 = encodeAeFormatWord0(targetEntry.formatByte, targetEntry.formatRev);
     patchedVersionWord = targetEntry.fileVersionWord;
 
     outView.setUint32(headDataOffset, patchedWord0, false);
     outView.setUint32(versionWordOffset, patchedVersionWord, false);
 
-    if (svapDataOffset !== undefined) {
+    if (svapDataOffset !== undefined && svapChunkSize === 4) {
       outView.setUint32(svapDataOffset, targetEntry.fileVersionWord, false);
       patchedSvapWord = targetEntry.fileVersionWord;
     }
   }
 
-  const patchedBytes = Array.from(outBytes.subarray(headDataOffset, headDataOffset + previewLen));
-  const changedIndices: number[] = [];
-  for (let i = 0; i < rawBytes.length; i++) {
-    if (rawBytes[i] !== patchedBytes[i]) {
-      changedIndices.push(i);
+  let finalBytes = outBytes;
+  let normalizedLegacyChunksCount = 0;
+
+  // Cross-generation guard (AE CC 2019+ v16+ -> <= CC 2018 v15):
+  // Clamp oversized post-2018 struct chunks (`head`, `cdta`, `ldta`, `idta`) with exact
+  // recursive uint32 LIST/RIFX chunk size recalculation so CC 2018 does not throw (33 :: 5).
+  const isCrossGenToLegacy =
+    containerForm === 'Egg!' &&
+    targetEntry.major < 16 &&
+    (detected.entry === null || detected.entry.major >= 16);
+
+  if (isCrossGenToLegacy) {
+    const normalized = normalizeLegacyCrossGenRifx(finalBytes);
+    if (normalized) {
+      finalBytes = normalized.bytes;
+      normalizedLegacyChunksCount = normalized.normalizedCount;
     }
   }
 
-  let finalBytes = outBytes;
   let xmpBytesSaved = 0;
-
   if (options.stripXmpHistory) {
-    const stripped = stripXmpEditHistoryFromBuffer(outBytes.buffer);
+    const stripped = stripXmpEditHistoryFromBuffer(finalBytes.buffer);
     if (stripped.stripped) {
       finalBytes = new Uint8Array(stripped.buffer);
       xmpBytesSaved = stripped.bytesSaved;
+    }
+  }
+
+  // Re-verify final RIFX header offsets, chunk sizes & container integrity after patching
+  const finalLoc = locateRifxHeaders(finalBytes.buffer);
+  const finalAudit = auditRifxStructure(finalBytes.buffer);
+  const finalHeadDataOffset = finalLoc.headTagOffset + 8;
+  const finalPreviewLen = Math.min(finalLoc.headChunkSize, finalBytes.length - finalHeadDataOffset);
+  const patchedBytes = Array.from(
+    finalBytes.subarray(finalHeadDataOffset, finalHeadDataOffset + finalPreviewLen)
+  );
+  const changedIndices: number[] = [];
+  const compareLen = Math.min(rawBytes.length, patchedBytes.length);
+  for (let i = 0; i < compareLen; i++) {
+    if (rawBytes[i] !== patchedBytes[i]) {
+      changedIndices.push(i);
     }
   }
 
@@ -438,13 +697,19 @@ export function patchAeVersion(
     xmpBytesSaved,
     updatedDebug: {
       containerForm,
-      headTagOffset,
-      headChunkSize,
-      headDataOffset,
-      versionWordOffset,
-      svapDataOffset,
+      rifxDeclaredSize: finalAudit.rifxDeclaredSize || rifxDeclaredSize,
+      rifxIntegrityOk: finalAudit.integrityOk,
+      headTagOffset: finalLoc.headTagOffset,
+      headChunkSize: finalLoc.headChunkSize,
+      headDataOffset: finalHeadDataOffset,
+      versionWordOffset: finalHeadDataOffset + 4,
+      svapTagOffset: finalLoc.svapTagOffset ?? svapTagOffset,
+      svapChunkSize: finalLoc.svapChunkSize ?? svapChunkSize,
+      svapDataOffset: finalLoc.svapDataOffset ?? svapDataOffset,
       rawSvapWord,
       patchedSvapWord,
+      legacyOversizedChunks: finalAudit.legacyOversizedChunks,
+      normalizedLegacyChunksCount,
       rawBytes,
       rawWord0: detected.rawWord0,
       rawVersionWord: detected.rawVersionWord,

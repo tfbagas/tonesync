@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { History, Layers, Sparkles } from 'lucide-react';
+import { AlertTriangle, History, Layers, Sparkles } from 'lucide-react';
 import {
   type AdobeVersionId,
   type SupportedFileKind,
   getVersionEntry,
   getVersionListForKind,
+  isLargeGenerationJump,
 } from '../lib/converters/index.ts';
 import { Button } from './ui/Button.tsx';
 
@@ -28,6 +29,8 @@ export function VersionPickerModal({
   const [draft, setDraft] = useState<AdobeVersionId>(value);
   const versions = getVersionListForKind(kind);
   const detectedEntry = detectedVersionId ? getVersionEntry(kind, detectedVersionId) : null;
+  const draftEntry = getVersionEntry(kind, draft);
+  const showLargeJumpWarning = isLargeGenerationJump(kind, detectedVersionId, draft);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -123,6 +126,35 @@ export function VersionPickerModal({
             );
           })}
         </div>
+
+        {showLargeJumpWarning && (
+          <div className="mt-3 rounded-xl border border-amber-500/30 bg-amber-500/[0.08] p-3 text-xs text-amber-100/90">
+            <div className="flex items-center gap-1.5 font-medium text-amber-300">
+              <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                Large generation jump ({detectedEntry?.shortLabel} &rarr; {draftEntry.shortLabel})
+              </span>
+            </div>
+            <p className="mt-1 text-[11.5px] leading-relaxed text-amber-100/80">
+              Pre-CC 2019 builds use smaller RIFX chunk structs and may fail with error{' '}
+              <span className="font-tech-compact font-medium text-amber-200">(33 :: 5)</span> on
+              post-2018 features. Consider testing an intermediate target alongside{' '}
+              {draftEntry.shortLabel}:
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              {(['2024', '2020'] as AdobeVersionId[]).map((vid) => (
+                <button
+                  key={vid}
+                  type="button"
+                  onClick={() => setDraft(vid)}
+                  className="font-tech-compact rounded-md border border-amber-400/35 bg-[#1C1D24] px-2 py-1 text-[11px] font-medium text-amber-200 transition-colors hover:bg-amber-500/20"
+                >
+                  Select AE {vid}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="mt-5 flex items-center justify-end gap-2">
           <Button variant="secondary" size="md" onClick={onClose}>

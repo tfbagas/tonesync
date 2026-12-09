@@ -4,6 +4,7 @@ import JSZip from 'jszip';
 import {
   AE_VERSION_MAP,
   PR_VERSION_MAP,
+  auditRifxStructure,
   buildMockAfterEffectsBuffer,
   buildMockFfxPresetBuffer,
   buildMockPremiereBuffer,
@@ -16,6 +17,7 @@ import {
   inspectAfterEffectsBuffer,
   inspectPremiereBuffer,
   inspectXmpHistory,
+  isLargeGenerationJump,
   isLegacyExpressionTarget,
   patchAeVersion,
   patchPremiereBuffer,
@@ -429,4 +431,115 @@ test('Plugin scanner avoids XML <Element> tag false positives while matching rea
 
   const withPlugins = 'Effect: Element 3D | Twitch | uni.Ecto | Trapcode Particular';
   assert.deepEqual(scanPluginsInText(withPlugins), ['Particular', 'Element', 'Twitch', 'Universe']);
+});
+
+test('Cross-generation AE 2025 -> CC 2018 normalizes oversized post-2018 RIFX structs and preserves chunk lengths', async () => {
+  const enc = new TextEncoder();
+  const makeChunk = (tag: string, payload: Uint8Array) => {
+    const pad = payload.length % 2;
+    const out = new Uint8Array(8 + payload.length + pad);
+    out.set(enc.encode(tag), 0);
+    new DataView(out.buffer).setUint32(4, payload.length, false);
+    out.set(payload, 8);
+    return out;
+  };
+  const makeList = (listType: string, children: Uint8Array[]) => {
+    const typeBytes = enc.encode(listType);
+    const total = typeBytes.length + children.reduce((s, c) => s + c.length, 0);
+    const body = new Uint8Array(total);
+    body.set(typeBytes, 0);
+    let off = typeBytes.length;
+    for (const c of children) {
+      body.set(c, off);
+      off += c.length;
+    }
+    return makeChunk('LIST', body);
+  };
+
+  // Oversized post-2018 AE 2025 structs: head (24B > 20B), cdta (184B > 160B), ldta (164B > 144B)
+  const pf25 = encodeAeFileVersionWord(25, 0);
+  const svapPayload = new Uint8Array(4);
+  new DataView(svapPayload.buffer).setUint32(0, pf25, false);
+
+  const headPayload = new Uint8Array(24);
+  const headView = new DataView(headPayload.buffer);
+  headView.setUint32(0, encodeAeFormatWord0(0x60, 0x0009), false);
+  headView.setUint32(4, pf25, false);
+
+  const idtaPayload = new Uint8Array(38);
+  new DataView(idtaPayload.buffer).setUint16(0, 4, false);
+
+  const cdtaPayload = new Uint8Array(184);
+  const cdtaView = new DataView(cdtaPayload.buffer);
+  cdtaView.setUint16(2, 100, false);
+  cdtaView.setUint32(4, 2400, false);
+  cdtaView.setUint32(40, 24000, false);
+  cdtaView.setUint16(136, 24, false);
+  cdtaView.setUint16(140, 1920, false);
+  cdtaView.setUint16(142, 1080, false);
+  cdtaView.setUint32(144, 1, false);
+  cdtaView.setUint32(148, 1, false);
+
+  const ldtaPayload = new Uint8Array(164);
+  const ldtaView = new DataView(ldtaPayload.buffer);
+  ldtaView.setUint32(12, 0, false);
+  ldtaView.setUint32(20, 24000, false);
+  ldtaPayload[39] = 0x01;
+
+  const comp = makeList('Item', [
+    makeChunk('idta', idtaPayload),
+    makeChunk('Utf8', enc.encode('Main_Comp')),
+    makeChunk('cdta', cdtaPayload),
+    makeList('Layr', [makeChunk('Utf8', enc.encode('Hero_Layer')), makeChunk('ldta', ldtaPayload)]),
+  ]);
+  const fold = makeList('Fold', [comp]);
+  const chunks = [makeChunk('svap', svapPayload), makeChunk('head', headPayload), fold];
+  const bodyLen = chunks.reduce((s, c) => s + c.length, 0);
+  const full = new Uint8Array(12 + bodyLen);
+  full.set(enc.encode('RIFX'), 0);
+  new DataView(full.buffer).setUint32(4, 4 + bodyLen, false);
+  full.set(enc.encode('Egg!'), 8);
+  let pos = 12;
+  for (const c of chunks) {
+    full.set(c, pos);
+    pos += c.length;
+  }
+
+  // Audit source detects all 3 oversized post-2018 structs
+  const preAudit = auditRifxStructure(full.buffer);
+  assert.equal(preAudit.integrityOk, true);
+  assert.equal(preAudit.legacyOversizedChunks.length, 3);
+
+  // Patching to AE 2024 (>= v16) preserves modern struct sizes untouched
+  const modern = patchAeVersion(full.buffer, 'Post2018.aep', 'aep', '2024');
+  assert.equal(modern.updatedDebug?.normalizedLegacyChunksCount, 0);
+  assert.equal(modern.updatedDebug?.headChunkSize, 24);
+
+  // Patching to AE CC 2018 (< v16) normalizes all 3 oversized chunks & keeps valid LIST/RIFX sizes
+  const legacy = patchAeVersion(full.buffer, 'Post2018.aep', 'aep', '2018');
+  assert.equal(legacy.updatedDebug?.normalizedLegacyChunksCount, 3);
+  assert.equal(legacy.updatedDebug?.rifxIntegrityOk, true);
+  assert.equal(legacy.updatedDebug?.headTagOffset, 24);
+  assert.equal(legacy.updatedDebug?.headChunkSize, 20);
+  assert.equal(legacy.updatedDebug?.svapTagOffset, 12);
+  assert.equal(legacy.updatedDebug?.svapChunkSize, 4);
+
+  const legacyBuf = await legacy.blob.arrayBuffer();
+  const postAudit = auditRifxStructure(legacyBuf);
+  assert.equal(postAudit.integrityOk, true);
+  assert.equal(postAudit.legacyOversizedChunks.length, 0);
+  assert.equal(new DataView(legacyBuf).getUint32(4, false) + 8, legacyBuf.byteLength);
+
+  const reInspected = inspectAfterEffectsBuffer(legacyBuf, 'aep');
+  assert.equal(reInspected.detectedVersionId, '2018');
+  assert.equal(reInspected.inspection.comps.length, 1);
+  assert.equal(reInspected.inspection.comps[0].name, 'Main_Comp');
+  assert.equal(reInspected.inspection.totalLayers, 1);
+
+  // Large generation jump warnings fire for AE 2025 -> CC 2018 and suggest AE 2024 / AE 2020
+  assert.equal(isLargeGenerationJump('aep', '2025', '2018'), true);
+  assert.equal(isLargeGenerationJump('aep', '2025', '2024'), false);
+  const jumpWarnings = getCompatibilityWarnings('aep', '2025', '2018');
+  assert.ok(jumpWarnings.some((w) => w.severity === 'warning' && w.message.includes('(33 :: 5)')));
+  assert.ok(jumpWarnings.some((w) => w.message.includes('AE 2024') && w.message.includes('AE 2020')));
 });

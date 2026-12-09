@@ -13,6 +13,7 @@ import {
   type ParsedProjectInfo,
   getCompatibilityWarnings,
   getVersionEntry,
+  isLargeGenerationJump,
   isLegacyExpressionTarget,
 } from '../lib/converters/index.ts';
 import { formatFileSize } from '../lib/download.ts';
@@ -208,7 +209,10 @@ export function StudioDropzone({
               info.kind !== 'prproj' &&
               info.inspection.hasModernJsExpressions &&
               isLegacyExpressionTarget(item.targetVersionId);
-            const hasAlert = warnings.some((w) => w.severity === 'warning') || hasEs6Risk;
+            const hasLargeJump =
+              info !== null &&
+              isLargeGenerationJump(info.kind, info.detectedVersionId, item.targetVersionId);
+            const hasAlert = warnings.some((w) => w.severity === 'warning') || hasEs6Risk || hasLargeJump;
             const canConvert = item.status !== 'converting' && info !== null && item.buffer !== null;
 
             return (
@@ -290,6 +294,31 @@ export function StudioDropzone({
                               </span>
                             </>
                           )}
+                        </div>
+                      )}
+
+                      {info && targetEntry && hasLargeJump && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-amber-500/25 bg-amber-500/[0.08] px-2.5 py-1.5 text-[11.5px] text-amber-200/95">
+                          <AlertCircle
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5 shrink-0 text-amber-400"
+                          />
+                          <span>
+                            Large jump ({info.detectedShortLabel} &rarr; {targetEntry.shortLabel}):
+                            pre-CC 2019 builds may trigger{' '}
+                            <span className="font-tech-compact font-medium text-amber-100">
+                              (33 :: 5)
+                            </span>
+                            . Try intermediate{' '}
+                            <span className="font-tech-compact font-medium text-amber-100">
+                              AE 2024
+                            </span>{' '}
+                            /{' '}
+                            <span className="font-tech-compact font-medium text-amber-100">
+                              AE 2020
+                            </span>{' '}
+                            alongside {targetEntry.shortLabel}.
+                          </span>
                         </div>
                       )}
                     </div>

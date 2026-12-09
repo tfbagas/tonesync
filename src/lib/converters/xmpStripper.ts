@@ -141,6 +141,23 @@ export function stripXmpEditHistoryFromBuffer(buffer: ArrayBuffer): XmpStripResu
     const newRifxSize = rifxContainerEnd + containerDelta - 8;
     outView.setUint32(4, newRifxSize, false);
 
+    // Guard against misaligned chunk sizes before returning stripped buffer
+    const expectedEnd = newRifxSize + 8;
+    let verifyOff = 12;
+    let valid = expectedEnd <= out.length && expectedEnd >= 12;
+    while (valid && verifyOff + 8 <= expectedEnd) {
+      const sz = outView.getUint32(verifyOff + 4, false);
+      const next = verifyOff + 8 + sz + (sz % 2);
+      if (next <= verifyOff || next > expectedEnd) {
+        valid = false;
+        break;
+      }
+      verifyOff = next;
+    }
+    if (!valid || verifyOff !== expectedEnd) {
+      return { buffer, stripped: false, bytesSaved: 0 };
+    }
+
     return {
       buffer: out.buffer,
       stripped: true,

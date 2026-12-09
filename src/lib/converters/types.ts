@@ -20,17 +20,35 @@ export interface CompatibilityWarning {
   message: string;
 }
 
+export interface LegacyChunkRisk {
+  tag: string;
+  offset: number;
+  size: number;
+  legacyMax: number;
+}
+
 export interface HeadHexDebug {
   containerForm: 'Egg!' | 'FaFX';
+  /** Outer RIFX container declared payload size (`uint32` at offset 0x04) */
+  rifxDeclaredSize?: number;
+  /** True when RIFX + nested LIST chunk sizes walk cleanly without overflow */
+  rifxIntegrityOk?: boolean;
   headTagOffset: number;
   headChunkSize: number;
   headDataOffset: number;
   /** Offset of Word 1 (headDataOffset + 4) */
   versionWordOffset: number;
+  /** Optional `svap` chunk header offset and size (Egg! only) */
+  svapTagOffset?: number;
+  svapChunkSize?: number;
   /** Optional `svap` chunk payload offset (4 bytes, Egg! only) */
   svapDataOffset?: number;
   rawSvapWord?: number;
   patchedSvapWord?: number;
+  /** Post-2018 oversized struct chunks detected that can trigger (33 :: 5) in <= CC 2018 */
+  legacyOversizedChunks?: LegacyChunkRisk[];
+  /** Number of oversized struct chunks normalized when patching to <= CC 2018 */
+  normalizedLegacyChunksCount?: number;
   /** Full head chunk payload bytes (20 bytes for Egg!, 16 bytes for FaFX) */
   rawBytes: number[];
   /** Raw 32-bit big-endian Word 0 value before patching */
@@ -107,6 +125,18 @@ export function buildOutputFileName(
   return `${stem}_${suffix}${ext}`;
 }
 
+export function isLargeGenerationJump(
+  kind: SupportedFileKind,
+  sourceVersionId: AdobeVersionId | null,
+  targetVersionId: AdobeVersionId
+): boolean {
+  if (kind === 'prproj' || !sourceVersionId) return false;
+  const source = getAeVersionById(sourceVersionId);
+  const target = getAeVersionById(targetVersionId);
+  // Crossing the CC 2019+ (v16+) -> CC 2018 (v15) or older binary RIFX struct boundary
+  return (source.major >= 16 && target.major < 16) || source.rank - target.rank >= 6;
+}
+
 export function getCompatibilityWarnings(
   kind: SupportedFileKind,
   sourceVersionId: AdobeVersionId | null,
@@ -122,6 +152,14 @@ export function getCompatibilityWarnings(
       message: `Target (${targetEntry.shortLabel}) matches your file's detected version.`,
     });
     return warnings;
+  }
+
+  // Large AE cross-generation jump warning (e.g., AE 2025 -> CC 2018 / CC 2014)
+  if (sourceEntry && isLargeGenerationJump(kind, sourceVersionId, targetVersionId)) {
+    warnings.push({
+      severity: 'warning',
+      message: `Large generation jump (${sourceEntry.shortLabel} -> ${targetEntry.shortLabel}): pre-CC 2019 builds use smaller RIFX chunk structs and may throw error (33 :: 5) on post-2018 features. Test intermediate targets (AE 2024 or AE 2020) alongside ${targetEntry.shortLabel}.`,
+    });
   }
 
   // Legacy CC 2017 / CC 2015 / CC 2014 warning
