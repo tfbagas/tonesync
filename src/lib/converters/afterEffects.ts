@@ -35,25 +35,64 @@ const MAX_AUDIT_TREE_ENTRIES = 240;
 /**
  * Calibrated fixed-struct payload ceilings accepted by AE CC 2018 (v15.x) and older
  * without throwing `chunk in file too big ? probably unsupported file version. ( 33 :: 5 )`.
- * Note: real AE CC 2018 uses 204 B for `cdta`, 164 B for `ldta`, 152 B for `tdb4`,
- * 40 B for `nnhd`/`nhed`, 38 B for `idta`, and 20 B for `head`.
+ * Verified against real AE 2025 -> CC 2018 `.aep` binaries:
+ * - `ldta`: 148 B in CC 2018 (144 B in <= CC 2017); AE 2023+ appended 16 B Track Matte fields -> 164 B.
+ * - `cdta`: 204 B, `nnhd`: 40 B, `nhed`: 40 B, `idta`: 38 B, `tdb4`: 152 B, `head`: 20 B.
  */
-const LEGACY_STRUCT_MAX_SIZES: Record<string, number> = {
-  head: 20,
-  nnhd: 40,
-  nhed: 40,
-  idta: 38,
-  cdta: 204,
-  ldta: 164,
-  tdb4: 152,
-  tdsb: 4,
-};
+function getLegacyStructMaxSizes(targetMajor: number): Record<string, number> {
+  return {
+    head: 20,
+    nnhd: 40,
+    nhed: 40,
+    idta: 38,
+    cdta: 204,
+    ldta: targetMajor <= 14 ? 144 : 148,
+    tdb4: 152,
+    tdsb: 4,
+  };
+}
+
+const DEFAULT_LEGACY_STRUCT_MAX_SIZES = getLegacyStructMaxSizes(15);
 
 /**
- * Non-essential post-CC 2018 chunks (OCIO color management, 3D model metadata,
- * post-2021 extended metadata) that can be safely stripped when targeting <= CC 2018.
+ * Post-CC 2018 AE 2023+ OCIO / HDR color management 1-byte marker tags that are
+ * immediately followed by a sibling `Utf8` JSON payload chunk (up to 4 KB+).
+ * Both the marker chunk and its paired `Utf8` sibling must be stripped together for <= CC 2018.
  */
-const STRIPPABLE_POST_2018_CHUNKS = new Set(['OCIO', 'ocio', 'Mtdt', 'cprp', 'Cprp', '3dmd']);
+const PAIRED_UTF8_POST_2018_CHUNKS = new Set([
+  'pcms', // Project Color Management Settings (ACES/OCIO JSON)
+  'PwCs', // Project Working Color Space JSON
+  'pdvc', // Project Display Color Space JSON
+  'mcsp', // Media Color Space JSON (inside LIST:CLRS)
+  'Mcsp', // Media Color Space override JSON (inside LIST:CLRS)
+  'ocsp', // Output / ICC Color Space JSON (up to 4,295 B inside LIST:CLRS)
+  'hdrm', // HDR Metadata JSON (inside LIST:CLRS & LOm)
+]);
+
+/**
+ * Non-essential post-CC 2018 chunks / LIST types that trigger `( 33 :: 5 )` in AE CC 2018
+ * without affecting compositions, layers, keyframes, effects, or footage links:
+ * - `ExEn`: CC 2019+ JavaScript expression engine (`javascript-1.0`)
+ * - `LRdr`: Render Queue (can contain 34 KB+ AE 2023+ native H.264 `Ropt` blobs)
+ * - `LSIf`: UI panel column layout (`ACsi`/`AFsi`/`ARsi` grew to 1,872 B with AE 2023+ columns)
+ * - `PTRE`, `CPPl`, `cpid`, `dwga`, `acer`, `OCIO`, `ocio`, `Mtdt`, `cprp`, `Cprp`, `3dmd`
+ */
+const STRIPPABLE_POST_2018_CHUNKS = new Set([
+  'ExEn',
+  'LRdr',
+  'LSIf',
+  'PTRE',
+  'CPPl',
+  'cpid',
+  'dwga',
+  'acer',
+  'OCIO',
+  'ocio',
+  'Mtdt',
+  'cprp',
+  'Cprp',
+  '3dmd',
+]);
 
 function isPrintableFourCC(bytes: Uint8Array, offset: number): boolean {
   if (offset + 4 > bytes.length) return false;
@@ -194,9 +233,10 @@ export function auditRifxStructure(buffer: ArrayBuffer): RifxAuditResult {
           walkRange(dataStart + 4, dataEnd, depth + 1);
         }
       } else {
-        const legacyMax = LEGACY_STRUCT_MAX_SIZES[tag];
+        const legacyMax = DEFAULT_LEGACY_STRUCT_MAX_SIZES[tag];
         const isOversized = legacyMax !== undefined && size > legacyMax;
-        const isPost2018Tag = STRIPPABLE_POST_2018_CHUNKS.has(tag);
+        const isPost2018Tag =
+          STRIPPABLE_POST_2018_CHUNKS.has(tag) || PAIRED_UTF8_POST_2018_CHUNKS.has(tag);
 
         if (isOversized) {
           legacyOversizedChunks.push({
@@ -285,7 +325,10 @@ interface LegacySanitizeAdjustment {
  * - Recalculates exact big-endian `uint32` chunk sizes up every ancestor `LIST` and root `RIFX`
  *   with strict 2-byte IFF odd-byte alignment padding and post-rebuild verification.
  */
-function normalizeLegacyCrossGenRifx(sourceBytes: Uint8Array<ArrayBuffer>): {
+function normalizeLegacyCrossGenRifx(
+  sourceBytes: Uint8Array<ArrayBuffer>,
+  targetMajor: number
+): {
   bytes: Uint8Array<ArrayBuffer>;
   clampedCount: number;
   strippedCount: number;
@@ -301,6 +344,7 @@ function normalizeLegacyCrossGenRifx(sourceBytes: Uint8Array<ArrayBuffer>): {
     return null;
   }
   const rifxEnd = declaredSize + 8;
+  const legacyMaxSizes = getLegacyStructMaxSizes(targetMajor);
 
   let clampedCount = 0;
   let strippedCount = 0;
@@ -310,6 +354,7 @@ function normalizeLegacyCrossGenRifx(sourceBytes: Uint8Array<ArrayBuffer>): {
     if (depth > 32) return null;
     const chunks: Uint8Array[] = [];
     let off = start;
+    let stripNextPairedUtf8 = false;
     while (off + 8 <= end) {
       if (!isPrintableFourCC(sourceBytes, off)) return null;
       const tag = readTagAscii(sourceBytes, off);
@@ -320,6 +365,22 @@ function normalizeLegacyCrossGenRifx(sourceBytes: Uint8Array<ArrayBuffer>): {
       if (dataEnd > end || paddedEnd > sourceBytes.length || paddedEnd <= off) {
         return null;
       }
+
+      if (stripNextPairedUtf8 && (tag === 'Utf8' || tag === 'utf8')) {
+        stripNextPairedUtf8 = false;
+        strippedCount += 1;
+        adjustments.push({
+          tag,
+          depth,
+          oldOffset: off,
+          oldSize: size,
+          newSize: 0,
+          action: 'stripped',
+        });
+        off = paddedEnd;
+        continue;
+      }
+      stripNextPairedUtf8 = false;
 
       if (matchesBytes(sourceBytes, off, TAG_LIST) && size >= 4) {
         const listType = isPrintableFourCC(sourceBytes, dataStart)
@@ -360,6 +421,21 @@ function normalizeLegacyCrossGenRifx(sourceBytes: Uint8Array<ArrayBuffer>): {
         chunkBuf.set(newPayload, 8);
         chunks.push(chunkBuf);
       } else {
+        if (PAIRED_UTF8_POST_2018_CHUNKS.has(tag)) {
+          strippedCount += 1;
+          stripNextPairedUtf8 = true;
+          adjustments.push({
+            tag,
+            depth,
+            oldOffset: off,
+            oldSize: size,
+            newSize: 0,
+            action: 'stripped',
+          });
+          off = paddedEnd;
+          continue;
+        }
+
         if (STRIPPABLE_POST_2018_CHUNKS.has(tag)) {
           strippedCount += 1;
           adjustments.push({
@@ -374,7 +450,7 @@ function normalizeLegacyCrossGenRifx(sourceBytes: Uint8Array<ArrayBuffer>): {
           continue;
         }
 
-        const legacyMax = LEGACY_STRUCT_MAX_SIZES[tag];
+        const legacyMax = legacyMaxSizes[tag];
         let newPayload: Uint8Array;
         if (legacyMax !== undefined && size > legacyMax) {
           newPayload = sourceBytes.subarray(dataStart, dataStart + legacyMax);
@@ -880,17 +956,13 @@ export function patchAeVersion(
   let strippedPost2018ChunksCount = 0;
   let adjustments: LegacySanitizeAdjustment[] = [];
 
-  // Cross-generation guard (AE CC 2019+ v16+ -> <= CC 2018 v15):
-  // Clamp oversized post-2018 struct chunks (`head`, `nnhd`, `nhed`, `idta`, `cdta`, `ldta`, `tdb4`, `tdsb`)
-  // and strip non-essential post-2018 chunks (`OCIO`, `Mtdt`, `cprp`, `3dmd`) with exact recursive
-  // uint32 LIST/RIFX chunk size recalculation so CC 2018 does not throw (33 :: 5).
-  const isCrossGenToLegacy =
-    (containerForm === 'Egg!' || containerForm === 'AETP') &&
-    targetEntry.major < 16 &&
-    (detected.entry === null || detected.entry.major >= 16);
+  // Cross-generation guard for ALL legacy targets (<= CC 2018 / major < 16):
+  // Runs even on previously header-patched files that still contain post-2018 chunks
+  // (e.g. 164B ldta, OCIO/HDR pcms/PwCs/pdvc/ocsp/hdrm + paired Utf8, ExEn, LRdr, LSIf, PTRE).
+  const isLegacyTarget = (containerForm === 'Egg!' || containerForm === 'AETP') && targetEntry.major < 16;
 
-  if (isCrossGenToLegacy) {
-    const normalized = normalizeLegacyCrossGenRifx(finalBytes);
+  if (isLegacyTarget) {
+    const normalized = normalizeLegacyCrossGenRifx(finalBytes, targetEntry.major);
     if (normalized) {
       finalBytes = normalized.bytes;
       normalizedLegacyChunksCount = normalized.clampedCount;
