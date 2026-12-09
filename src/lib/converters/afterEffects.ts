@@ -70,22 +70,13 @@ const PAIRED_UTF8_POST_2018_CHUNKS = new Set([
 ]);
 
 /**
- * Non-essential post-CC 2018 chunks / LIST types that trigger `( 33 :: 5 )` in AE CC 2018
- * without affecting compositions, layers, keyframes, effects, or footage links:
- * - `ExEn`: CC 2019+ JavaScript expression engine (`javascript-1.0`)
- * - `LRdr`: Render Queue (can contain 34 KB+ AE 2023+ native H.264 `Ropt` blobs)
- * - `LSIf`: UI panel column layout (`ACsi`/`AFsi`/`ARsi` grew to 1,872 B with AE 2023+ columns)
- * - `PTRE`, `CPPl`, `cpid`, `dwga`, `acer`, `OCIO`, `ocio`, `Mtdt`, `cprp`, `Cprp`, `3dmd`
+ * Strictly post-CC 2018 non-essential chunks / LIST types that can be safely removed
+ * for <= CC 2018 without triggering `( 33 :: 4 ) missing data in file`.
+ * Pre-2018 containers (`LRdr`, `LSIf`, `CPPl`, `cpid`, `dwga`, `acer`, `PTRE`, `CLRS`)
+ * MUST remain present so AE CC 2018's project reader finds every expected block.
  */
 const STRIPPABLE_POST_2018_CHUNKS = new Set([
-  'ExEn',
-  'LRdr',
-  'LSIf',
-  'PTRE',
-  'CPPl',
-  'cpid',
-  'dwga',
-  'acer',
+  'ExEn', // CC 2019+ JavaScript expression engine (`javascript-1.0`)
   'OCIO',
   'ocio',
   'Mtdt',
@@ -93,6 +84,36 @@ const STRIPPABLE_POST_2018_CHUNKS = new Set([
   'Cprp',
   '3dmd',
 ]);
+
+function containsPost2018RenderItem(bytes: Uint8Array, start: number, end: number): boolean {
+  const slice = bytes.subarray(start, end);
+  // Detect AE 2023+ native H.264 Output Module (`Ropt` starting with `H264`) or `hdrm` HDR metadata
+  for (let i = 0; i + 4 <= slice.length; i++) {
+    const b0 = slice[i];
+    if (
+      b0 === 0x68 &&
+      slice[i + 1] === 0x64 &&
+      slice[i + 2] === 0x72 &&
+      slice[i + 3] === 0x6d // "hdrm"
+    ) {
+      return true;
+    }
+    if (
+      b0 === 0x52 &&
+      slice[i + 1] === 0x6f &&
+      slice[i + 2] === 0x70 &&
+      slice[i + 3] === 0x74 && // "Ropt"
+      i + 12 <= slice.length &&
+      slice[i + 8] === 0x48 &&
+      slice[i + 9] === 0x32 &&
+      slice[i + 10] === 0x36 &&
+      slice[i + 11] === 0x34 // "H264"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function isPrintableFourCC(bytes: Uint8Array, offset: number): boolean {
   if (offset + 4 > bytes.length) return false;
@@ -204,7 +225,10 @@ export function auditRifxStructure(buffer: ArrayBuffer): RifxAuditResult {
         const listType = isPrintableFourCC(bytes, dataStart)
           ? readTagAscii(bytes, dataStart)
           : undefined;
-        const isStrippableList = listType !== undefined && STRIPPABLE_POST_2018_CHUNKS.has(listType);
+        const isStrippableList =
+          listType !== undefined &&
+          (STRIPPABLE_POST_2018_CHUNKS.has(listType) ||
+            (listType === 'LItm' && containsPost2018RenderItem(bytes, dataStart + 4, dataEnd)));
 
         if (isStrippableList) {
           legacyOversizedChunks.push({
@@ -212,7 +236,10 @@ export function auditRifxStructure(buffer: ArrayBuffer): RifxAuditResult {
             offset: off,
             size,
             legacyMax: 0,
-            reason: 'Post-2018 metadata list stripped for <= CC 2018',
+            reason:
+              listType === 'LItm'
+                ? 'AE 2023+ H.264/HDR render item stripped while preserving LIST:LRdr'
+                : 'Post-2018 metadata list stripped for <= CC 2018',
           });
         }
 
@@ -350,9 +377,38 @@ function normalizeLegacyCrossGenRifx(
   let strippedCount = 0;
   const adjustments: LegacySanitizeAdjustment[] = [];
 
-  const rebuildRange = (start: number, end: number, depth: number): Uint8Array<ArrayBuffer> | null => {
+  const rebuildRange = (
+    start: number,
+    end: number,
+    depth: number,
+    parentListType?: string
+  ): Uint8Array<ArrayBuffer> | null => {
     if (depth > 32) return null;
     const chunks: Uint8Array[] = [];
+
+    // Pre-scan `LIST:LRdr` to check whether any `LIST:LItm` holds AE 2023+ H.264/HDR output modules
+    // so `Rhed` item count and companion `LIST:list` stay 100% consistent when stripping them.
+    let stripLegacyRenderItems = false;
+    if (parentListType === 'LRdr') {
+      let scanOff = start;
+      while (scanOff + 8 <= end) {
+        const sSz = view.getUint32(scanOff + 4, false);
+        const sEnd = scanOff + 8 + sSz;
+        const sPadEnd = sEnd + (sSz % 2);
+        if (sEnd > end || sPadEnd <= scanOff) break;
+        if (
+          matchesBytes(sourceBytes, scanOff, TAG_LIST) &&
+          sSz >= 4 &&
+          readTagAscii(sourceBytes, scanOff + 8) === 'LItm' &&
+          containsPost2018RenderItem(sourceBytes, scanOff + 12, sEnd)
+        ) {
+          stripLegacyRenderItems = true;
+          break;
+        }
+        scanOff = sPadEnd;
+      }
+    }
+
     let off = start;
     let stripNextPairedUtf8 = false;
     while (off + 8 <= end) {
@@ -387,7 +443,12 @@ function normalizeLegacyCrossGenRifx(
           ? readTagAscii(sourceBytes, dataStart)
           : undefined;
 
-        if (listType && STRIPPABLE_POST_2018_CHUNKS.has(listType)) {
+        const isIncompatibleLrdrChild =
+          stripLegacyRenderItems &&
+          parentListType === 'LRdr' &&
+          (listType === 'LItm' || listType === 'list');
+
+        if ((listType && STRIPPABLE_POST_2018_CHUNKS.has(listType)) || isIncompatibleLrdrChild) {
           strippedCount += 1;
           adjustments.push({
             tag: 'LIST',
@@ -405,7 +466,7 @@ function normalizeLegacyCrossGenRifx(
         let newPayload: Uint8Array;
         if (isWalkableRifxRange(sourceBytes, view, dataStart + 4, dataEnd)) {
           const listTypeBytes = sourceBytes.subarray(dataStart, dataStart + 4);
-          const rebuiltChildren = rebuildRange(dataStart + 4, dataEnd, depth + 1);
+          const rebuiltChildren = rebuildRange(dataStart + 4, dataEnd, depth + 1, listType);
           if (!rebuiltChildren) return null;
           newPayload = concatUint8Arrays([listTypeBytes, rebuiltChildren]);
         } else {
@@ -463,6 +524,12 @@ function normalizeLegacyCrossGenRifx(
             newSize: legacyMax,
             action: 'clamped',
           });
+        } else if (stripLegacyRenderItems && parentListType === 'LRdr' && tag === 'Rhed' && size >= 20) {
+          // Align Rhed render-queue item count (bytes 16..19) to 0 when incompatible LItm items were removed
+          const rhedCopy = new Uint8Array(size);
+          rhedCopy.set(sourceBytes.subarray(dataStart, dataEnd));
+          new DataView(rhedCopy.buffer).setUint32(16, 0, false);
+          newPayload = rhedCopy;
         } else {
           newPayload = sourceBytes.subarray(dataStart, dataEnd);
         }

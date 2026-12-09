@@ -476,7 +476,16 @@ test('Cross-generation AE 2025 -> CC 2018 normalizes oversized post-2018 RIFX st
     enc.encode('{"lutInterpolationMethod":1,"ocioConfigurationFile":"ACES 1.2"}')
   );
   const exEnList = makeList('ExEn', [makeChunk('Utf8', enc.encode('javascript-1.0'))]);
-  const lrdrList = makeList('LRdr', [makeChunk('Ropt', new Uint8Array(256))]);
+  const rhedPayload = new Uint8Array(20);
+  new DataView(rhedPayload.buffer).setUint32(16, 1, false);
+  const roptH264 = new Uint8Array(64);
+  roptH264.set(enc.encode('H264'), 0);
+  const lrdrList = makeList('LRdr', [
+    makeChunk('Rhed', rhedPayload),
+    makeChunk('Rout', new Uint8Array(24)),
+    makeList('list', [makeChunk('lhd3', new Uint8Array(52))]),
+    makeList('LItm', [makeList('LOm ', [makeChunk('Ropt', roptH264)])]),
+  ]);
   const lsifList = makeList('LSIf', [makeChunk('AFsi', new Uint8Array(1872))]);
 
   const idtaPayload = new Uint8Array(38);
@@ -542,10 +551,10 @@ test('Cross-generation AE 2025 -> CC 2018 normalizes oversized post-2018 RIFX st
     pos += c.length;
   }
 
-  // Audit source detects all 5 oversized post-2018 structs + 5 post-2018 tags/lists
+  // Audit source detects 5 oversized post-2018 structs + 4 post-2018 tags/lists (OCIO, pcms, ExEn, LItm H264)
   const preAudit = auditRifxStructure(full.buffer);
   assert.equal(preAudit.integrityOk, true);
-  assert.equal(preAudit.legacyOversizedChunks.length, 10);
+  assert.equal(preAudit.legacyOversizedChunks.length, 9);
   assert.ok(preAudit.chunkTree.length >= 12);
 
   // Patching to AE 2024 (>= v16) preserves modern struct sizes and post-2018 chunks untouched
@@ -554,7 +563,8 @@ test('Cross-generation AE 2025 -> CC 2018 normalizes oversized post-2018 RIFX st
   assert.equal(modern.updatedDebug?.strippedPost2018ChunksCount, 0);
   assert.equal(modern.updatedDebug?.headChunkSize, 24);
 
-  // Patching to AE CC 2018 (< v16) clamps all 5 structs (ldta 164 -> 148), strips OCIO/pcms+Utf8/ExEn/LSIf/LRdr
+  // Patching to AE CC 2018 (< v16) clamps all 5 structs (ldta 164 -> 148), strips OCIO/pcms+Utf8/ExEn/H264 LItm+list,
+  // while preserving required LIST:LRdr (with Rhed item count zeroed) and LIST:LSIf containers.
   const legacy = patchAeVersion(full.buffer, 'Post2018.aep', 'aep', '2018');
   assert.equal(legacy.updatedDebug?.normalizedLegacyChunksCount, 5);
   assert.equal(legacy.updatedDebug?.strippedPost2018ChunksCount, 6);
@@ -565,7 +575,9 @@ test('Cross-generation AE 2025 -> CC 2018 normalizes oversized post-2018 RIFX st
   assert.equal(legacy.updatedDebug?.svapChunkSize, 4);
   assert.ok(legacy.updatedDebug?.rifxChunkTree?.some((c) => c.tag === 'nnhd' && c.status === 'clamped'));
   assert.ok(legacy.updatedDebug?.rifxChunkTree?.some((c) => c.tag === 'OCIO' && c.status === 'stripped'));
-  assert.ok(legacy.updatedDebug?.rifxChunkTree?.some((c) => c.listType === 'LRdr' && c.status === 'stripped'));
+  assert.ok(legacy.updatedDebug?.rifxChunkTree?.some((c) => c.listType === 'LRdr' && c.status === 'ok'));
+  assert.ok(legacy.updatedDebug?.rifxChunkTree?.some((c) => c.listType === 'LSIf' && c.status === 'ok'));
+  assert.ok(legacy.updatedDebug?.rifxChunkTree?.some((c) => c.listType === 'LItm' && c.status === 'stripped'));
 
   const legacyBuf = await legacy.blob.arrayBuffer();
   const postAudit = auditRifxStructure(legacyBuf);
