@@ -1091,24 +1091,36 @@ function DetailAuditPane({
                 </div>
               )}
 
-              {aeDebug.normalizedLegacyChunksCount !== undefined &&
-                aeDebug.normalizedLegacyChunksCount > 0 && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-500/[0.06] px-3 py-2 text-[11.5px] text-emerald-300">
-                    <span>
-                      Normalized {aeDebug.normalizedLegacyChunksCount} oversized post-2018 struct
-                      chunk{aeDebug.normalizedLegacyChunksCount === 1 ? '' : 's'} with recalculated
-                      LIST/RIFX uint32 lengths.
-                    </span>
-                  </div>
-                )}
+              {((aeDebug.normalizedLegacyChunksCount ?? 0) > 0 ||
+                (aeDebug.strippedPost2018ChunksCount ?? 0) > 0) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-500/[0.06] px-3 py-2 text-[11.5px] text-emerald-300">
+                  <span>
+                    Legacy sanitizer:{' '}
+                    {aeDebug.normalizedLegacyChunksCount
+                      ? `clamped ${aeDebug.normalizedLegacyChunksCount} oversized struct${aeDebug.normalizedLegacyChunksCount === 1 ? '' : 's'}`
+                      : ''}
+                    {aeDebug.normalizedLegacyChunksCount && aeDebug.strippedPost2018ChunksCount
+                      ? ' · '
+                      : ''}
+                    {aeDebug.strippedPost2018ChunksCount
+                      ? `stripped ${aeDebug.strippedPost2018ChunksCount} post-2018 chunk${aeDebug.strippedPost2018ChunksCount === 1 ? '' : 's'}`
+                      : ''}{' '}
+                    with recalculated LIST/RIFX uint32 sizes.
+                  </span>
+                </div>
+              )}
 
               {aeDebug.legacyOversizedChunks && aeDebug.legacyOversizedChunks.length > 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-500/[0.08] px-3 py-2 text-[11.5px] text-amber-200">
                   <span>
-                    Post-2018 oversized chunks:{' '}
+                    CC 2018 (33 :: 5) chunk risks:{' '}
                     {aeDebug.legacyOversizedChunks
                       .slice(0, 4)
-                      .map((c) => `${c.tag}@0x${c.offset.toString(16).toUpperCase()} (${c.size}B > ${c.legacyMax}B)`)
+                      .map((c) =>
+                        c.legacyMax > 0
+                          ? `${c.tag}@0x${c.offset.toString(16).toUpperCase()} (${c.size}B > ${c.legacyMax}B)`
+                          : `${c.tag}@0x${c.offset.toString(16).toUpperCase()} (${c.size}B post-2018)`
+                      )
                       .join(', ')}
                     {aeDebug.legacyOversizedChunks.length > 4
                       ? ` +${aeDebug.legacyOversizedChunks.length - 4} more`
@@ -1117,6 +1129,71 @@ function DetailAuditPane({
                 </div>
               )}
             </div>
+
+            {aeDebug.rifxChunkTree && aeDebug.rifxChunkTree.length > 0 && (
+              <div className="border-t border-white/[0.07]">
+                <div className="flex items-center justify-between bg-[#16171C] px-3 py-1.5 text-[10.5px] text-[#8E929F]">
+                  <span>
+                    RIFX Chunk Hierarchy ({aeDebug.rifxChunkTree.length}
+                    {aeDebug.totalChunkCount && aeDebug.totalChunkCount > aeDebug.rifxChunkTree.length
+                      ? ` of ${aeDebug.totalChunkCount}`
+                      : ''}{' '}
+                    chunks)
+                  </span>
+                  <span>offset · uint32 size · status</span>
+                </div>
+                <div className="max-h-[190px] divide-y divide-white/[0.04] overflow-y-auto">
+                  {aeDebug.rifxChunkTree.map((chunk, idx) => (
+                    <div
+                      key={`${chunk.tag}-${chunk.offset}-${idx}`}
+                      className={`flex items-center justify-between gap-2 px-3 py-1 text-[11px] ${
+                        chunk.status === 'flagged'
+                          ? 'bg-amber-500/[0.08]'
+                          : chunk.status === 'clamped' || chunk.status === 'stripped'
+                            ? 'bg-emerald-500/[0.06]'
+                            : ''
+                      }`}
+                    >
+                      <div
+                        className="flex min-w-0 items-center gap-2"
+                        style={{ paddingLeft: `${Math.min(chunk.depth, 6) * 12}px` }}
+                      >
+                        <span className="shrink-0 font-semibold text-[#E5E7EB]">
+                          {chunk.listType ? `LIST:${chunk.listType}` : chunk.tag}
+                        </span>
+                        <span className="shrink-0 text-[#5B5F6C]">
+                          @0x{chunk.offset.toString(16).toUpperCase().padStart(4, '0')}
+                        </span>
+                        <span className="shrink-0 text-[#8E929F]">
+                          {chunk.size} B{chunk.padded ? ' (+1p)' : ''}
+                        </span>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-2">
+                        {chunk.note && (
+                          <span className="hidden truncate text-[10.5px] text-[#8E929F] sm:inline">
+                            {chunk.note}
+                          </span>
+                        )}
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${
+                            chunk.status === 'flagged'
+                              ? 'bg-amber-500/20 text-amber-300'
+                              : chunk.status === 'clamped' || chunk.status === 'stripped'
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : chunk.status === 'patched'
+                                  ? 'bg-sky-500/20 text-sky-300'
+                                  : 'bg-white/[0.06] text-[#8E929F]'
+                          }`}
+                        >
+                          {chunk.status}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         ) : info.prMeta ? (
           <div className="overflow-hidden rounded-lg border border-white/[0.08] bg-[#0F1013] font-mono text-xs">

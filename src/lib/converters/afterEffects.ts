@@ -5,6 +5,7 @@ import {
   type LegacyChunkRisk,
   type OutputNamingPattern,
   type ParsedProjectInfo,
+  type RifxChunkAuditEntry,
   type SupportedFileKind,
   buildOutputFileName,
   formatHexByte,
@@ -23,19 +24,45 @@ import { inspectXmpHistory, stripXmpEditHistoryFromBuffer } from './xmpStripper.
 
 const MAGIC_RIFX = [0x52, 0x49, 0x46, 0x58] as const; // "RIFX"
 const MAGIC_EGG = [0x45, 0x67, 0x67, 0x21] as const; // "Egg!" (.aep)
+const MAGIC_AETP = [0x41, 0x45, 0x54, 0x50] as const; // "AETP" (.aet/.aep template)
 const MAGIC_FAFX = [0x46, 0x61, 0x46, 0x58] as const; // "FaFX" (.ffx)
 const TAG_HEAD = [0x68, 0x65, 0x61, 0x64] as const; // "head"
 const TAG_SVAP = [0x73, 0x76, 0x61, 0x70] as const; // "svap"
 const TAG_LIST = [0x4c, 0x49, 0x53, 0x54] as const; // "LIST"
 const LATIN1_DECODER = new TextDecoder('latin1');
+const MAX_AUDIT_TREE_ENTRIES = 240;
 
-// Max fixed-struct payload sizes accepted safely by AE CC 2018 (v15) and older readers
+/**
+ * Calibrated fixed-struct payload ceilings accepted by AE CC 2018 (v15.x) and older
+ * without throwing `chunk in file too big ? probably unsupported file version. ( 33 :: 5 )`.
+ * Note: real AE CC 2018 uses 204 B for `cdta`, 164 B for `ldta`, 152 B for `tdb4`,
+ * 40 B for `nnhd`/`nhed`, 38 B for `idta`, and 20 B for `head`.
+ */
 const LEGACY_STRUCT_MAX_SIZES: Record<string, number> = {
   head: 20,
-  cdta: 160,
-  ldta: 144,
+  nnhd: 40,
+  nhed: 40,
   idta: 38,
+  cdta: 204,
+  ldta: 164,
+  tdb4: 152,
+  tdsb: 4,
 };
+
+/**
+ * Non-essential post-CC 2018 chunks (OCIO color management, 3D model metadata,
+ * post-2021 extended metadata) that can be safely stripped when targeting <= CC 2018.
+ */
+const STRIPPABLE_POST_2018_CHUNKS = new Set(['OCIO', 'ocio', 'Mtdt', 'cprp', 'Cprp', '3dmd']);
+
+function isPrintableFourCC(bytes: Uint8Array, offset: number): boolean {
+  if (offset + 4 > bytes.length) return false;
+  for (let i = 0; i < 4; i++) {
+    const b = bytes[offset + i];
+    if (b < 0x20 || b > 0x7e) return false;
+  }
+  return true;
+}
 
 function readTagAscii(bytes: Uint8Array, offset: number): string {
   return String.fromCharCode(
@@ -46,28 +73,69 @@ function readTagAscii(bytes: Uint8Array, offset: number): string {
   );
 }
 
+/**
+ * Checks whether a `LIST` payload range `[start, end)` contains well-formed RIFX sub-chunks
+ * so opaque binary `LIST` payloads (e.g. CoolType/plugin blobs) are copied verbatim instead
+ * of breaking traversal of the rest of the project.
+ */
+function isWalkableRifxRange(
+  bytes: Uint8Array,
+  view: DataView,
+  start: number,
+  end: number
+): boolean {
+  if (start === end) return true;
+  if (start > end || end > bytes.length) return false;
+  let off = start;
+  let count = 0;
+  while (off + 8 <= end) {
+    if (!isPrintableFourCC(bytes, off)) return false;
+    const size = view.getUint32(off + 4, false);
+    const dataEnd = off + 8 + size;
+    const paddedEnd = dataEnd + (size % 2);
+    if (size > 0x7fffffff || dataEnd > end || paddedEnd > bytes.length || paddedEnd <= off) {
+      return false;
+    }
+    count += 1;
+    off = paddedEnd;
+  }
+  return count > 0 && (off === end || off === end + 1);
+}
+
 interface RifxAuditResult {
   rifxDeclaredSize: number;
   rifxEnd: number;
   integrityOk: boolean;
   legacyOversizedChunks: LegacyChunkRisk[];
+  chunkTree: RifxChunkAuditEntry[];
+  totalChunkCount: number;
 }
 
 /**
  * Recursively walks RIFX & nested LIST chunks to verify exact `uint32` sizes,
- * 2-byte IFF padding bounds, and post-2018 oversized struct chunks that trigger (33 :: 5).
+ * 2-byte IFF odd-byte word alignment padding, and post-2018 oversized/incompatible chunks
+ * that trigger AE CC 2018 error `( 33 :: 5 )`.
  */
 export function auditRifxStructure(buffer: ArrayBuffer): RifxAuditResult {
   const bytes = new Uint8Array(buffer);
   const view = new DataView(buffer);
   if (bytes.length < 12 || !matchesBytes(bytes, 0, MAGIC_RIFX)) {
-    return { rifxDeclaredSize: 0, rifxEnd: 0, integrityOk: false, legacyOversizedChunks: [] };
+    return {
+      rifxDeclaredSize: 0,
+      rifxEnd: 0,
+      integrityOk: false,
+      legacyOversizedChunks: [],
+      chunkTree: [],
+      totalChunkCount: 0,
+    };
   }
 
   const rifxDeclaredSize = view.getUint32(4, false);
   const rifxEnd = Math.min(bytes.length, rifxDeclaredSize + 8);
   let integrityOk = rifxDeclaredSize >= 4 && rifxDeclaredSize + 8 <= bytes.length;
   const legacyOversizedChunks: LegacyChunkRisk[] = [];
+  const chunkTree: RifxChunkAuditEntry[] = [];
+  let totalChunkCount = 0;
 
   const walkRange = (start: number, end: number, depth: number) => {
     if (depth > 32) {
@@ -76,29 +144,95 @@ export function auditRifxStructure(buffer: ArrayBuffer): RifxAuditResult {
     }
     let off = start;
     while (off + 8 <= end) {
+      if (!isPrintableFourCC(bytes, off)) {
+        integrityOk = false;
+        return;
+      }
+      const tag = readTagAscii(bytes, off);
       const size = view.getUint32(off + 4, false);
       const dataStart = off + 8;
       const dataEnd = dataStart + size;
-      const paddedEnd = dataEnd + (size % 2);
-      if (dataEnd > end || paddedEnd > bytes.length) {
+      const padded = size % 2 === 1;
+      const paddedEnd = dataEnd + (padded ? 1 : 0);
+      if (dataEnd > end || paddedEnd > bytes.length || paddedEnd <= off) {
         integrityOk = false;
         return;
       }
 
+      totalChunkCount += 1;
+
       if (matchesBytes(bytes, off, TAG_LIST) && size >= 4) {
-        walkRange(dataStart + 4, dataEnd, depth + 1);
+        const listType = isPrintableFourCC(bytes, dataStart)
+          ? readTagAscii(bytes, dataStart)
+          : undefined;
+        const isStrippableList = listType !== undefined && STRIPPABLE_POST_2018_CHUNKS.has(listType);
+
+        if (isStrippableList) {
+          legacyOversizedChunks.push({
+            tag: `LIST:${listType}`,
+            offset: off,
+            size,
+            legacyMax: 0,
+            reason: 'Post-2018 metadata list stripped for <= CC 2018',
+          });
+        }
+
+        if (chunkTree.length < MAX_AUDIT_TREE_ENTRIES) {
+          chunkTree.push({
+            tag,
+            listType,
+            depth,
+            offset: off,
+            size,
+            padded,
+            status: isStrippableList ? 'flagged' : 'ok',
+            note: isStrippableList ? 'post-2018 LIST' : undefined,
+          });
+        }
+
+        if (isWalkableRifxRange(bytes, view, dataStart + 4, dataEnd)) {
+          walkRange(dataStart + 4, dataEnd, depth + 1);
+        }
       } else {
-        const tag = readTagAscii(bytes, off);
         const legacyMax = LEGACY_STRUCT_MAX_SIZES[tag];
-        if (legacyMax !== undefined && size > legacyMax) {
-          legacyOversizedChunks.push({ tag, offset: off, size, legacyMax });
+        const isOversized = legacyMax !== undefined && size > legacyMax;
+        const isPost2018Tag = STRIPPABLE_POST_2018_CHUNKS.has(tag);
+
+        if (isOversized) {
+          legacyOversizedChunks.push({
+            tag,
+            offset: off,
+            size,
+            legacyMax,
+            reason: `Exceeds CC 2018 max (${legacyMax} B)`,
+          });
+        } else if (isPost2018Tag) {
+          legacyOversizedChunks.push({
+            tag,
+            offset: off,
+            size,
+            legacyMax: 0,
+            reason: 'Post-2018 chunk stripped for <= CC 2018',
+          });
+        }
+
+        if (chunkTree.length < MAX_AUDIT_TREE_ENTRIES) {
+          chunkTree.push({
+            tag,
+            depth,
+            offset: off,
+            size,
+            padded,
+            status: isOversized || isPost2018Tag ? 'flagged' : 'ok',
+            note: isOversized
+              ? `>${legacyMax} B (CC 2018 risk)`
+              : isPost2018Tag
+                ? 'post-2018 chunk'
+                : undefined,
+          });
         }
       }
 
-      if (paddedEnd <= off) {
-        integrityOk = false;
-        return;
-      }
       off = paddedEnd;
     }
     if (off !== end && off !== end + 1) {
@@ -110,7 +244,14 @@ export function auditRifxStructure(buffer: ArrayBuffer): RifxAuditResult {
     walkRange(12, rifxEnd, 0);
   }
 
-  return { rifxDeclaredSize, rifxEnd, integrityOk, legacyOversizedChunks };
+  return {
+    rifxDeclaredSize,
+    rifxEnd,
+    integrityOk,
+    legacyOversizedChunks,
+    chunkTree,
+    totalChunkCount,
+  };
 }
 
 function concatUint8Arrays(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
@@ -125,57 +266,139 @@ function concatUint8Arrays(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
   return out;
 }
 
+interface LegacySanitizeAdjustment {
+  tag: string;
+  listType?: string;
+  depth: number;
+  oldOffset: number;
+  oldSize: number;
+  newSize: number;
+  action: 'clamped' | 'stripped';
+}
+
 /**
- * Rebuilds a RIFX container recursively so oversized post-2018 struct chunks
- * (`head`, `cdta`, `ldta`, `idta`) are clamped cleanly to <= CC 2018 limits with
- * exact recalculated `uint32` LIST/RIFX chunk sizes and 2-byte IFF padding.
+ * Resiliently rebuilds a RIFX container for legacy AE targets (<= CC 2018 / major < 16):
+ * - Clamps oversized post-2018 fixed-struct chunks (`head`, `nnhd`, `nhed`, `idta`, `cdta`, `ldta`, `tdb4`, `tdsb`)
+ *   to CC 2018 ceilings without truncating valid CC 2018 fields.
+ * - Strips non-essential post-2018 chunks (`OCIO`, `ocio`, `Mtdt`, `cprp`, `Cprp`, `3dmd`).
+ * - Copies opaque non-chunk `LIST` payloads verbatim without aborting traversal.
+ * - Recalculates exact big-endian `uint32` chunk sizes up every ancestor `LIST` and root `RIFX`
+ *   with strict 2-byte IFF odd-byte alignment padding and post-rebuild verification.
  */
-function normalizeLegacyCrossGenRifx(
-  sourceBytes: Uint8Array<ArrayBuffer>
-): { bytes: Uint8Array<ArrayBuffer>; normalizedCount: number } | null {
+function normalizeLegacyCrossGenRifx(sourceBytes: Uint8Array<ArrayBuffer>): {
+  bytes: Uint8Array<ArrayBuffer>;
+  clampedCount: number;
+  strippedCount: number;
+  adjustments: LegacySanitizeAdjustment[];
+} | null {
   const view = new DataView(sourceBytes.buffer, sourceBytes.byteOffset, sourceBytes.byteLength);
-  const audit = auditRifxStructure(sourceBytes.buffer);
-  if (!audit.integrityOk || audit.legacyOversizedChunks.length === 0) {
+  if (sourceBytes.length < 12 || !matchesBytes(sourceBytes, 0, MAGIC_RIFX)) {
     return null;
   }
 
-  let normalizedCount = 0;
+  const declaredSize = view.getUint32(4, false);
+  if (declaredSize < 4 || declaredSize + 8 > sourceBytes.length) {
+    return null;
+  }
+  const rifxEnd = declaredSize + 8;
 
-  const rebuildRange = (start: number, end: number, depth: number): Uint8Array | null => {
+  let clampedCount = 0;
+  let strippedCount = 0;
+  const adjustments: LegacySanitizeAdjustment[] = [];
+
+  const rebuildRange = (start: number, end: number, depth: number): Uint8Array<ArrayBuffer> | null => {
     if (depth > 32) return null;
     const chunks: Uint8Array[] = [];
     let off = start;
     while (off + 8 <= end) {
+      if (!isPrintableFourCC(sourceBytes, off)) return null;
+      const tag = readTagAscii(sourceBytes, off);
       const size = view.getUint32(off + 4, false);
       const dataStart = off + 8;
       const dataEnd = dataStart + size;
       const paddedEnd = dataEnd + (size % 2);
-      if (dataEnd > end || paddedEnd > sourceBytes.length) return null;
+      if (dataEnd > end || paddedEnd > sourceBytes.length || paddedEnd <= off) {
+        return null;
+      }
 
-      let newPayload: Uint8Array;
       if (matchesBytes(sourceBytes, off, TAG_LIST) && size >= 4) {
-        const listType = sourceBytes.subarray(dataStart, dataStart + 4);
-        const rebuiltChildren = rebuildRange(dataStart + 4, dataEnd, depth + 1);
-        if (!rebuiltChildren) return null;
-        newPayload = concatUint8Arrays([listType, rebuiltChildren]);
+        const listType = isPrintableFourCC(sourceBytes, dataStart)
+          ? readTagAscii(sourceBytes, dataStart)
+          : undefined;
+
+        if (listType && STRIPPABLE_POST_2018_CHUNKS.has(listType)) {
+          strippedCount += 1;
+          adjustments.push({
+            tag: 'LIST',
+            listType,
+            depth,
+            oldOffset: off,
+            oldSize: size,
+            newSize: 0,
+            action: 'stripped',
+          });
+          off = paddedEnd;
+          continue;
+        }
+
+        let newPayload: Uint8Array;
+        if (isWalkableRifxRange(sourceBytes, view, dataStart + 4, dataEnd)) {
+          const listTypeBytes = sourceBytes.subarray(dataStart, dataStart + 4);
+          const rebuiltChildren = rebuildRange(dataStart + 4, dataEnd, depth + 1);
+          if (!rebuiltChildren) return null;
+          newPayload = concatUint8Arrays([listTypeBytes, rebuiltChildren]);
+        } else {
+          // Opaque non-chunk LIST payload: preserve byte-for-byte
+          newPayload = sourceBytes.subarray(dataStart, dataEnd);
+        }
+
+        const pad = newPayload.length % 2;
+        const chunkBuf = new Uint8Array(8 + newPayload.length + pad);
+        const chunkView = new DataView(chunkBuf.buffer);
+        chunkBuf.set(sourceBytes.subarray(off, off + 4), 0);
+        chunkView.setUint32(4, newPayload.length, false);
+        chunkBuf.set(newPayload, 8);
+        chunks.push(chunkBuf);
       } else {
-        const tag = readTagAscii(sourceBytes, off);
+        if (STRIPPABLE_POST_2018_CHUNKS.has(tag)) {
+          strippedCount += 1;
+          adjustments.push({
+            tag,
+            depth,
+            oldOffset: off,
+            oldSize: size,
+            newSize: 0,
+            action: 'stripped',
+          });
+          off = paddedEnd;
+          continue;
+        }
+
         const legacyMax = LEGACY_STRUCT_MAX_SIZES[tag];
+        let newPayload: Uint8Array;
         if (legacyMax !== undefined && size > legacyMax) {
           newPayload = sourceBytes.subarray(dataStart, dataStart + legacyMax);
-          normalizedCount += 1;
+          clampedCount += 1;
+          adjustments.push({
+            tag,
+            depth,
+            oldOffset: off,
+            oldSize: size,
+            newSize: legacyMax,
+            action: 'clamped',
+          });
         } else {
           newPayload = sourceBytes.subarray(dataStart, dataEnd);
         }
-      }
 
-      const pad = newPayload.length % 2;
-      const chunkBuf = new Uint8Array(8 + newPayload.length + pad);
-      const chunkView = new DataView(chunkBuf.buffer);
-      chunkBuf.set(sourceBytes.subarray(off, off + 4), 0);
-      chunkView.setUint32(4, newPayload.length, false);
-      chunkBuf.set(newPayload, 8);
-      chunks.push(chunkBuf);
+        const pad = newPayload.length % 2;
+        const chunkBuf = new Uint8Array(8 + newPayload.length + pad);
+        const chunkView = new DataView(chunkBuf.buffer);
+        chunkBuf.set(sourceBytes.subarray(off, off + 4), 0);
+        chunkView.setUint32(4, newPayload.length, false);
+        chunkBuf.set(newPayload, 8);
+        chunks.push(chunkBuf);
+      }
 
       off = paddedEnd;
     }
@@ -184,10 +407,10 @@ function normalizeLegacyCrossGenRifx(
     return concatUint8Arrays(chunks);
   };
 
-  const rebuiltBody = rebuildRange(12, audit.rifxEnd, 0);
-  if (!rebuiltBody || normalizedCount === 0) return null;
+  const rebuiltBody = rebuildRange(12, rifxEnd, 0);
+  if (!rebuiltBody || (clampedCount === 0 && strippedCount === 0)) return null;
 
-  const trailingBytes = sourceBytes.subarray(audit.rifxEnd);
+  const trailingBytes = sourceBytes.subarray(rifxEnd);
   const newRifxPayloadSize = 4 + rebuiltBody.length;
   const out = new Uint8Array(new ArrayBuffer(12 + rebuiltBody.length + trailingBytes.length));
   const outView = new DataView(out.buffer);
@@ -204,7 +427,7 @@ function normalizeLegacyCrossGenRifx(
     return null;
   }
 
-  return { bytes: out, normalizedCount };
+  return { bytes: out, clampedCount, strippedCount, adjustments };
 }
 
 function matchesBytes(bytes: Uint8Array, offset: number, expected: readonly number[]): boolean {
@@ -216,7 +439,7 @@ function matchesBytes(bytes: Uint8Array, offset: number, expected: readonly numb
 }
 
 interface RifxHeaderLocations {
-  containerForm: 'Egg!' | 'FaFX';
+  containerForm: 'Egg!' | 'AETP' | 'FaFX';
   rifxDeclaredSize: number;
   headTagOffset: number;
   headChunkSize: number;
@@ -237,13 +460,17 @@ function locateRifxHeaders(buffer: ArrayBuffer): RifxHeaderLocations {
     throw new Error('Invalid After Effects file: missing "RIFX" magic header.');
   }
 
-  let containerForm: 'Egg!' | 'FaFX';
+  let containerForm: 'Egg!' | 'AETP' | 'FaFX';
   if (matchesBytes(bytes, 8, MAGIC_EGG)) {
     containerForm = 'Egg!';
+  } else if (matchesBytes(bytes, 8, MAGIC_AETP)) {
+    containerForm = 'AETP';
   } else if (matchesBytes(bytes, 8, MAGIC_FAFX)) {
     containerForm = 'FaFX';
   } else {
-    throw new Error('Invalid After Effects file: expected "Egg!" (.aep) or "FaFX" (.ffx) form header.');
+    throw new Error(
+      'Invalid After Effects file: expected "Egg!" (.aep), "AETP" (template), or "FaFX" (.ffx) form header.'
+    );
   }
 
   const rifxDeclaredSize = view.getUint32(4, false);
@@ -404,7 +631,7 @@ export interface DetectedAeVersion {
 export function detectAeVersion(
   buffer: ArrayBuffer,
   headDataOffset: number,
-  containerForm: 'Egg!' | 'FaFX' = 'Egg!'
+  containerForm: 'Egg!' | 'AETP' | 'FaFX' = 'Egg!'
 ): DetectedAeVersion {
   const view = new DataView(buffer);
   const rawWord0 = view.getUint32(headDataOffset, false);
@@ -551,6 +778,8 @@ export function inspectAfterEffectsBuffer(
     svapDataOffset,
     rawSvapWord,
     legacyOversizedChunks: rifxAudit.legacyOversizedChunks,
+    rifxChunkTree: rifxAudit.chunkTree,
+    totalChunkCount: rifxAudit.totalChunkCount,
     rawBytes,
     rawWord0: detected.rawWord0,
     rawVersionWord: detected.rawVersionWord,
@@ -648,12 +877,15 @@ export function patchAeVersion(
 
   let finalBytes = outBytes;
   let normalizedLegacyChunksCount = 0;
+  let strippedPost2018ChunksCount = 0;
+  let adjustments: LegacySanitizeAdjustment[] = [];
 
   // Cross-generation guard (AE CC 2019+ v16+ -> <= CC 2018 v15):
-  // Clamp oversized post-2018 struct chunks (`head`, `cdta`, `ldta`, `idta`) with exact
-  // recursive uint32 LIST/RIFX chunk size recalculation so CC 2018 does not throw (33 :: 5).
+  // Clamp oversized post-2018 struct chunks (`head`, `nnhd`, `nhed`, `idta`, `cdta`, `ldta`, `tdb4`, `tdsb`)
+  // and strip non-essential post-2018 chunks (`OCIO`, `Mtdt`, `cprp`, `3dmd`) with exact recursive
+  // uint32 LIST/RIFX chunk size recalculation so CC 2018 does not throw (33 :: 5).
   const isCrossGenToLegacy =
-    containerForm === 'Egg!' &&
+    (containerForm === 'Egg!' || containerForm === 'AETP') &&
     targetEntry.major < 16 &&
     (detected.entry === null || detected.entry.major >= 16);
 
@@ -661,7 +893,9 @@ export function patchAeVersion(
     const normalized = normalizeLegacyCrossGenRifx(finalBytes);
     if (normalized) {
       finalBytes = normalized.bytes;
-      normalizedLegacyChunksCount = normalized.normalizedCount;
+      normalizedLegacyChunksCount = normalized.clampedCount;
+      strippedPost2018ChunksCount = normalized.strippedCount;
+      adjustments = normalized.adjustments;
     }
   }
 
@@ -690,6 +924,60 @@ export function patchAeVersion(
     }
   }
 
+  // Annotate final chunk tree with patched header markers and clamped/stripped adjustments
+  const clampedByTag = new Map<string, LegacySanitizeAdjustment[]>();
+  for (const adj of adjustments) {
+    if (adj.action === 'clamped') {
+      const list = clampedByTag.get(adj.tag) ?? [];
+      list.push(adj);
+      clampedByTag.set(adj.tag, list);
+    }
+  }
+  const annotatedTree: RifxChunkAuditEntry[] = finalAudit.chunkTree.map((entry) => {
+    if (entry.offset === finalLoc.headTagOffset) {
+      const headClamp = clampedByTag.get('head')?.shift();
+      return {
+        ...entry,
+        status: headClamp ? 'clamped' : 'patched',
+        note: headClamp
+          ? `W0/W1 patched · clamped ${headClamp.oldSize}B -> ${headClamp.newSize}B`
+          : `W0/W1 patched (${patchedVersionString})`,
+      };
+    }
+    if (finalLoc.svapTagOffset !== undefined && entry.offset === finalLoc.svapTagOffset) {
+      return {
+        ...entry,
+        status: 'patched',
+        note: `svap aligned (${patchedVersionString})`,
+      };
+    }
+    const clampQueue = clampedByTag.get(entry.tag);
+    if (clampQueue && clampQueue.length > 0) {
+      const adj = clampQueue.shift()!;
+      return {
+        ...entry,
+        status: 'clamped',
+        note: `clamped ${adj.oldSize}B -> ${adj.newSize}B for <= CC 2018`,
+      };
+    }
+    return entry;
+  });
+
+  for (const adj of adjustments) {
+    if (adj.action === 'stripped' && annotatedTree.length < MAX_AUDIT_TREE_ENTRIES) {
+      annotatedTree.push({
+        tag: adj.tag,
+        listType: adj.listType,
+        depth: adj.depth,
+        offset: adj.oldOffset,
+        size: adj.oldSize,
+        padded: adj.oldSize % 2 === 1,
+        status: 'stripped',
+        note: `stripped post-2018 chunk (${adj.oldSize}B)`,
+      });
+    }
+  }
+
   return {
     blob: new Blob([finalBytes], { type: 'application/octet-stream' }),
     outputFileName: buildOutputFileName(originalFileName, kind, targetVersionId, namingPattern),
@@ -710,6 +998,9 @@ export function patchAeVersion(
       patchedSvapWord,
       legacyOversizedChunks: finalAudit.legacyOversizedChunks,
       normalizedLegacyChunksCount,
+      strippedPost2018ChunksCount,
+      rifxChunkTree: annotatedTree,
+      totalChunkCount: finalAudit.totalChunkCount,
       rawBytes,
       rawWord0: detected.rawWord0,
       rawVersionWord: detected.rawVersionWord,

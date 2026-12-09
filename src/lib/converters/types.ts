@@ -25,10 +25,22 @@ export interface LegacyChunkRisk {
   offset: number;
   size: number;
   legacyMax: number;
+  reason?: string;
+}
+
+export interface RifxChunkAuditEntry {
+  tag: string;
+  listType?: string;
+  depth: number;
+  offset: number;
+  size: number;
+  padded: boolean;
+  status: 'ok' | 'patched' | 'clamped' | 'stripped' | 'flagged';
+  note?: string;
 }
 
 export interface HeadHexDebug {
-  containerForm: 'Egg!' | 'FaFX';
+  containerForm: 'Egg!' | 'AETP' | 'FaFX';
   /** Outer RIFX container declared payload size (`uint32` at offset 0x04) */
   rifxDeclaredSize?: number;
   /** True when RIFX + nested LIST chunk sizes walk cleanly without overflow */
@@ -38,17 +50,22 @@ export interface HeadHexDebug {
   headDataOffset: number;
   /** Offset of Word 1 (headDataOffset + 4) */
   versionWordOffset: number;
-  /** Optional `svap` chunk header offset and size (Egg! only) */
+  /** Optional `svap` chunk header offset and size (Egg!/AETP) */
   svapTagOffset?: number;
   svapChunkSize?: number;
-  /** Optional `svap` chunk payload offset (4 bytes, Egg! only) */
+  /** Optional `svap` chunk payload offset (4 bytes, Egg!/AETP) */
   svapDataOffset?: number;
   rawSvapWord?: number;
   patchedSvapWord?: number;
-  /** Post-2018 oversized struct chunks detected that can trigger (33 :: 5) in <= CC 2018 */
+  /** Post-2018 oversized or legacy-incompatible chunks detected that can trigger (33 :: 5) in <= CC 2018 */
   legacyOversizedChunks?: LegacyChunkRisk[];
-  /** Number of oversized struct chunks normalized when patching to <= CC 2018 */
+  /** Number of oversized struct chunks clamped when patching to <= CC 2018 */
   normalizedLegacyChunksCount?: number;
+  /** Number of non-essential post-2018 chunks stripped when patching to <= CC 2018 */
+  strippedPost2018ChunksCount?: number;
+  /** Detailed RIFX chunk hierarchy audit (capped for UI display, with totalChunkCount) */
+  rifxChunkTree?: RifxChunkAuditEntry[];
+  totalChunkCount?: number;
   /** Full head chunk payload bytes (20 bytes for Egg!, 16 bytes for FaFX) */
   rawBytes: number[];
   /** Raw 32-bit big-endian Word 0 value before patching */

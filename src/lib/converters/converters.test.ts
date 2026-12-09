@@ -456,7 +456,9 @@ test('Cross-generation AE 2025 -> CC 2018 normalizes oversized post-2018 RIFX st
     return makeChunk('LIST', body);
   };
 
-  // Oversized post-2018 AE 2025 structs: head (24B > 20B), cdta (184B > 160B), ldta (164B > 144B)
+  // Real AE 2025 oversized post-2018 structs:
+  // head (24B > 20B), nnhd (52B > 40B), cdta (226B > 204B), ldta (184B > 164B), tdb4 (168B > 152B),
+  // plus post-2018 OCIO chunk, odd-length Utf8 name (word-padding test), and opaque non-chunk LIST.
   const pf25 = encodeAeFileVersionWord(25, 0);
   const svapPayload = new Uint8Array(4);
   new DataView(svapPayload.buffer).setUint32(0, pf25, false);
@@ -466,10 +468,13 @@ test('Cross-generation AE 2025 -> CC 2018 normalizes oversized post-2018 RIFX st
   headView.setUint32(0, encodeAeFormatWord0(0x60, 0x0009), false);
   headView.setUint32(4, pf25, false);
 
+  const nnhdPayload = new Uint8Array(52);
+  const ocioChunk = makeChunk('OCIO', enc.encode('ACEScg_Config_v2'));
+
   const idtaPayload = new Uint8Array(38);
   new DataView(idtaPayload.buffer).setUint16(0, 4, false);
 
-  const cdtaPayload = new Uint8Array(184);
+  const cdtaPayload = new Uint8Array(226);
   const cdtaView = new DataView(cdtaPayload.buffer);
   cdtaView.setUint16(2, 100, false);
   cdtaView.setUint32(4, 2400, false);
@@ -480,20 +485,38 @@ test('Cross-generation AE 2025 -> CC 2018 normalizes oversized post-2018 RIFX st
   cdtaView.setUint32(144, 1, false);
   cdtaView.setUint32(148, 1, false);
 
-  const ldtaPayload = new Uint8Array(164);
+  const ldtaPayload = new Uint8Array(184);
   const ldtaView = new DataView(ldtaPayload.buffer);
   ldtaView.setUint32(12, 0, false);
   ldtaView.setUint32(20, 24000, false);
   ldtaPayload[39] = 0x01;
 
+  const tdb4Payload = new Uint8Array(168);
+  // Opaque binary LIST (non-printable payload bytes after listType) must survive verbatim
+  const opaqueListPayload = new Uint8Array(14);
+  opaqueListPayload.set(enc.encode('OpqB'), 0);
+  opaqueListPayload.set([0x00, 0xff, 0x01, 0xfe, 0x02, 0xfd, 0x03, 0xfc, 0x04, 0xfb], 4);
+  const opaqueListChunk = makeChunk('LIST', opaqueListPayload);
+
   const comp = makeList('Item', [
     makeChunk('idta', idtaPayload),
-    makeChunk('Utf8', enc.encode('Main_Comp')),
+    makeChunk('Utf8', enc.encode('Main_Comp')), // 9 bytes -> odd padded
     makeChunk('cdta', cdtaPayload),
-    makeList('Layr', [makeChunk('Utf8', enc.encode('Hero_Layer')), makeChunk('ldta', ldtaPayload)]),
+    makeList('Layr', [
+      makeChunk('Utf8', enc.encode('Hero_Layer')),
+      makeChunk('ldta', ldtaPayload),
+      makeList('tdgp', [makeChunk('tdb4', tdb4Payload)]),
+      opaqueListChunk,
+    ]),
   ]);
   const fold = makeList('Fold', [comp]);
-  const chunks = [makeChunk('svap', svapPayload), makeChunk('head', headPayload), fold];
+  const chunks = [
+    makeChunk('svap', svapPayload),
+    makeChunk('head', headPayload),
+    makeChunk('nnhd', nnhdPayload),
+    ocioChunk,
+    fold,
+  ];
   const bodyLen = chunks.reduce((s, c) => s + c.length, 0);
   const full = new Uint8Array(12 + bodyLen);
   full.set(enc.encode('RIFX'), 0);
@@ -505,24 +528,29 @@ test('Cross-generation AE 2025 -> CC 2018 normalizes oversized post-2018 RIFX st
     pos += c.length;
   }
 
-  // Audit source detects all 3 oversized post-2018 structs
+  // Audit source detects all 5 oversized post-2018 structs + 1 OCIO post-2018 chunk
   const preAudit = auditRifxStructure(full.buffer);
   assert.equal(preAudit.integrityOk, true);
-  assert.equal(preAudit.legacyOversizedChunks.length, 3);
+  assert.equal(preAudit.legacyOversizedChunks.length, 6);
+  assert.ok(preAudit.chunkTree.length >= 10);
 
-  // Patching to AE 2024 (>= v16) preserves modern struct sizes untouched
+  // Patching to AE 2024 (>= v16) preserves modern struct sizes and OCIO untouched
   const modern = patchAeVersion(full.buffer, 'Post2018.aep', 'aep', '2024');
   assert.equal(modern.updatedDebug?.normalizedLegacyChunksCount, 0);
+  assert.equal(modern.updatedDebug?.strippedPost2018ChunksCount, 0);
   assert.equal(modern.updatedDebug?.headChunkSize, 24);
 
-  // Patching to AE CC 2018 (< v16) normalizes all 3 oversized chunks & keeps valid LIST/RIFX sizes
+  // Patching to AE CC 2018 (< v16) clamps all 5 oversized structs, strips OCIO, & preserves opaque LIST + exact uint32 lengths
   const legacy = patchAeVersion(full.buffer, 'Post2018.aep', 'aep', '2018');
-  assert.equal(legacy.updatedDebug?.normalizedLegacyChunksCount, 3);
+  assert.equal(legacy.updatedDebug?.normalizedLegacyChunksCount, 5);
+  assert.equal(legacy.updatedDebug?.strippedPost2018ChunksCount, 1);
   assert.equal(legacy.updatedDebug?.rifxIntegrityOk, true);
   assert.equal(legacy.updatedDebug?.headTagOffset, 24);
   assert.equal(legacy.updatedDebug?.headChunkSize, 20);
   assert.equal(legacy.updatedDebug?.svapTagOffset, 12);
   assert.equal(legacy.updatedDebug?.svapChunkSize, 4);
+  assert.ok(legacy.updatedDebug?.rifxChunkTree?.some((c) => c.tag === 'nnhd' && c.status === 'clamped'));
+  assert.ok(legacy.updatedDebug?.rifxChunkTree?.some((c) => c.tag === 'OCIO' && c.status === 'stripped'));
 
   const legacyBuf = await legacy.blob.arrayBuffer();
   const postAudit = auditRifxStructure(legacyBuf);
@@ -535,6 +563,13 @@ test('Cross-generation AE 2025 -> CC 2018 normalizes oversized post-2018 RIFX st
   assert.equal(reInspected.inspection.comps.length, 1);
   assert.equal(reInspected.inspection.comps[0].name, 'Main_Comp');
   assert.equal(reInspected.inspection.totalLayers, 1);
+
+  // Also verify AETP template container form works cleanly
+  const aetpCopy = full.slice();
+  aetpCopy.set(enc.encode('AETP'), 8);
+  const aetpPatched = patchAeVersion(aetpCopy.buffer, 'Template.aep', 'aep', '2018');
+  assert.equal(aetpPatched.updatedDebug?.containerForm, 'AETP');
+  assert.equal(aetpPatched.updatedDebug?.rifxIntegrityOk, true);
 
   // Large generation jump warnings fire for AE 2025 -> CC 2018 and suggest AE 2024 / AE 2020
   assert.equal(isLargeGenerationJump('aep', '2025', '2018'), true);
