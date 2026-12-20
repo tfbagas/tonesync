@@ -26,7 +26,7 @@ export const DEFAULT_SETTINGS: ToneSyncSettings = {
   defaultPrTarget: 'auto',
   namingPattern: 'append-tag',
   instantSingleDownload: false,
-  autoZipThreshold: '3',
+  autoZipThreshold: 'manual',
   showCompatibilityWarnings: true,
   expandHexDebugByDefault: false,
   stripXmpHistoryByDefault: false,

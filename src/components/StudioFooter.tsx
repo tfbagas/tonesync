@@ -29,48 +29,49 @@ export function StudioFooter({ onOpenSettings }: StudioFooterProps) {
   }, []);
 
   return (
-    <footer className="relative z-10 mt-6 border-t border-white/[0.08] bg-[#020305]/75 py-3.5 text-xs text-[#8A8F9E]">
-      <div className="mx-auto flex max-w-[1040px] flex-col items-center justify-between gap-2 px-6 sm:flex-row">
-        <div className="flex flex-wrap items-center justify-center gap-2.5 sm:justify-start">
+    <footer className="relative z-10 mt-auto border-t border-white/[0.06] bg-[#050608]/80 py-3.5 text-[12px] text-[#6E7685]">
+      <div className="mx-auto flex max-w-[1040px] flex-col items-center justify-between gap-2 px-4 sm:flex-row sm:px-6">
+        <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-start">
           {offlineReady && (
-            <span
-              title="App shell cached for offline use"
-              className="font-tech-compact inline-flex items-center gap-1.5 rounded-full border border-white/[0.10] bg-[#0B0D12]/90 px-2.5 py-0.5 text-[11px] font-medium text-[#CBD5E1]"
-            >
-              <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-              <span>Offline Ready</span>
-            </span>
+            <>
+              <span
+                title="App shell cached for offline use"
+                className="font-mono inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-[#101216] px-2.5 py-0.5 text-[11px] font-medium text-[#A1A8B5]"
+              >
+                <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-[#4ADE9C]" />
+                <span>Offline Ready</span>
+              </span>
+              <span aria-hidden="true" className="text-white/15">
+                &middot;
+              </span>
+            </>
           )}
-          {offlineReady && (
-            <span aria-hidden="true" className="text-white/20">
-              &middot;
-            </span>
-          )}
-          <span className="text-xs text-[#CBD5E1]">
-            <span className="font-display font-medium text-white">ToneSync</span>{' '}
-            <span className="font-tech-compact text-[11px] text-[#8A8F9E]">v1.0</span> &middot;
+          <span className="text-[#A1A8B5]">
+            <span className="font-display font-medium text-[#F4F6FA]">ToneSync</span>{' '}
+            <span className="font-mono text-[11px] text-[#6E7685]">v1.0</span>
+            <span className="mx-1.5 text-white/20">&middot;</span>
             ToneBench Studio
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center justify-center gap-2.5 text-xs text-[#8A8F9E]">
+        <div className="ts-kbd-hint flex-wrap items-center justify-center gap-2 text-[12px] text-[#6E7685]">
           <span className="inline-flex items-center gap-1.5">
             <kbd className="keycap-hint">Ctrl+O</kbd>
-            <span>Open</span>
+            <span>Select files</span>
           </span>
-          <span aria-hidden="true" className="text-white/20">
+          <span aria-hidden="true" className="text-white/15">
             &middot;
           </span>
           <Button
             variant="ghost"
             size="sm"
             onClick={onOpenSettings}
-            className="h-7 gap-1.5 px-2 text-xs text-[#CBD5E1]"
+            className="h-7 gap-1.5 px-2 text-[12px] text-[#A1A8B5]"
           >
             <kbd className="keycap-hint">Ctrl+,</kbd>
             <span>Settings</span>
           </Button>
-          <span aria-hidden="true" className="text-white/20">
+          <span aria-hidden="true" className="text-white/15">
             &middot;
           </span>
           <span className="inline-flex items-center gap-1.5">

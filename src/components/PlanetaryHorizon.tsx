@@ -1,6 +1,9 @@
 import { useEffect, useRef } from 'react';
 
+export type HorizonMode = 'welcome' | 'dragging' | 'workspace' | 'inspector' | 'converting';
+
 interface PlanetaryHorizonProps {
+  mode?: HorizonMode;
   dimmed?: boolean;
 }
 
@@ -16,14 +19,58 @@ interface PinpointStar {
   depth: number;
 }
 
-interface CityLight {
-  // Normalized angle offset from Earth top center (-0.28..0.28 rad) and depth below limb (px)
-  angleOffset: number;
-  depthRatio: number;
-  r: number;
-  alpha: number;
-  color: string;
+interface PulseWave {
+  x: number;
+  y: number;
+  born: number;
+  maxRadius: number;
 }
+
+interface ModeProfile {
+  luminance: number;
+  motionScale: number;
+  interactScale: number;
+  dragLift: number;
+  pauseWhenSettled: boolean;
+}
+
+const MODE_PROFILES: Record<HorizonMode, ModeProfile> = {
+  welcome: {
+    luminance: 1.0,
+    motionScale: 1.0,
+    interactScale: 1.0,
+    dragLift: 0,
+    pauseWhenSettled: false,
+  },
+  dragging: {
+    luminance: 1.26,
+    motionScale: 1.1,
+    interactScale: 1.0,
+    dragLift: 1.0,
+    pauseWhenSettled: false,
+  },
+  workspace: {
+    luminance: 0.82,
+    motionScale: 0.55,
+    interactScale: 0.85,
+    dragLift: 0,
+    pauseWhenSettled: false,
+  },
+  inspector: {
+    luminance: 0.42,
+    motionScale: 0.0,
+    interactScale: 0.0,
+    dragLift: 0,
+    pauseWhenSettled: true,
+  },
+  converting: {
+    luminance: 0.68,
+    motionScale: 0.0,
+    interactScale: 0.0,
+    dragLift: 0,
+    pauseWhenSettled: true,
+  },
+};
 
 function createRng(seed: number) {
   let state = seed >>> 0;
@@ -35,79 +82,34 @@ function createRng(seed: number) {
   };
 }
 
-// Natural blackbody stellar temperatures: cool O/B blue-white to warm K/M amber
-const STAR_TEMPS = ['#DCE8FF', '#E8F0FF', '#F4F7FF', '#FFF6EA', '#FFE9CE'] as const;
+const STAR_PALETTE = ['#CFE3FF', '#E5F0FF', '#F5F8FF', '#B7D4FF'] as const;
 
-function generatePinpointStars(): PinpointStar[] {
-  const rand = createRng(0x4c454f31);
+function generateStars(): PinpointStar[] {
+  const rand = createRng(0x5453594e);
   const stars: PinpointStar[] = [];
 
-  for (let i = 0; i < 220; i++) {
-    // Power-law magnitude distribution: ~185-195 visible pinpoint stars above the horizon
-    const mag = Math.pow(rand(), 2.15);
-    const r = 0.35 + mag * 0.4; // 0.70px - 1.50px diameter astronomical dots
-    const baseAlpha = 0.22 + mag * 0.54;
-    const tempRoll = rand();
-    const color =
-      tempRoll < 0.28
-        ? STAR_TEMPS[0]
-        : tempRoll < 0.58
-          ? STAR_TEMPS[1]
-          : tempRoll < 0.8
-            ? STAR_TEMPS[2]
-            : tempRoll < 0.93
-              ? STAR_TEMPS[3]
-              : STAR_TEMPS[4];
+  for (let i = 0; i < 175; i++) {
+    const mag = Math.pow(rand(), 2.2);
+    const r = 0.45 + mag * 1.05;
+    const baseAlpha = 0.18 + mag * 0.58;
+    const color = STAR_PALETTE[Math.floor(rand() * STAR_PALETTE.length)];
 
     stars.push({
       x: rand(),
-      y: rand() * 0.9,
+      y: rand() * 0.88,
       r,
       baseAlpha,
-      scintAmp: 0.025 + mag * 0.075,
-      scintSpeed: (Math.PI * 2) / (3.4 + rand() * 4.6),
+      scintAmp: 0.03 + mag * 0.09,
+      scintSpeed: (Math.PI * 2) / (3.8 + rand() * 4.8),
       phase: rand() * Math.PI * 2,
       color,
-      depth: 0.25 + mag * 0.75,
+      depth: 0.2 + mag * 0.8,
     });
   }
 
   return stars;
 }
 
-// Organic clusters of microscopic orbital night-side city lights along faint continental contours
-function generateCityLights(): CityLight[] {
-  const rand = createRng(0x49535339);
-  const lights: CityLight[] = [];
-
-  const clusters = [
-    { a: -0.17, d: 0.34, count: 16, spreadA: 0.032, spreadD: 0.18 },
-    { a: -0.09, d: 0.52, count: 22, spreadA: 0.028, spreadD: 0.2 },
-    { a: -0.02, d: 0.28, count: 14, spreadA: 0.024, spreadD: 0.14 },
-    { a: 0.06, d: 0.48, count: 24, spreadA: 0.035, spreadD: 0.22 },
-    { a: 0.14, d: 0.36, count: 18, spreadA: 0.03, spreadD: 0.17 },
-    { a: 0.21, d: 0.6, count: 12, spreadA: 0.025, spreadD: 0.16 },
-  ];
-
-  for (const c of clusters) {
-    for (let i = 0; i < c.count; i++) {
-      // Box-Muller-like central density for realistic metro core + coastal sprawl
-      const gx = (rand() + rand() + rand()) / 3 - 0.5;
-      const gy = (rand() + rand()) / 2 - 0.5;
-      lights.push({
-        angleOffset: c.a + gx * c.spreadA * 2.2,
-        depthRatio: Math.max(0.08, Math.min(0.92, c.d + gy * c.spreadD * 2)),
-        r: 0.32 + rand() * 0.18, // 0.64px - 1.0px microscopic specks
-        alpha: 0.04 + Math.pow(rand(), 1.6) * 0.052, // 0.04 - 0.092
-        color: rand() > 0.35 ? '#FFD494' : '#FDBA74',
-      });
-    }
-  }
-
-  return lights;
-}
-
-// Precomputed 160x160 monochrome photographic sensor grain tile (eliminates 8-bit banding)
 function createGrainTile(): HTMLCanvasElement {
   const size = 160;
   const tile = document.createElement('canvas');
@@ -124,16 +126,18 @@ function createGrainTile(): HTMLCanvasElement {
     data[i] = v;
     data[i + 1] = v;
     data[i + 2] = v;
-    data[i + 3] = 5; // ~2.0% monochrome photographic micro-grain across full frame
+    data[i + 3] = 4;
   }
   gCtx.putImageData(img, 0, 0);
   return tile;
 }
 
-export function PlanetaryHorizon({ dimmed = false }: PlanetaryHorizonProps) {
+export function PlanetaryHorizon({ mode, dimmed = false }: PlanetaryHorizonProps) {
+  const effectiveMode: HorizonMode = mode ?? (dimmed ? 'workspace' : 'welcome');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const dimmedRef = useRef(dimmed);
-  dimmedRef.current = dimmed;
+  const modeRef = useRef<HorizonMode>(effectiveMode);
+  const wakeRef = useRef<(() => void) | null>(null);
+  modeRef.current = effectiveMode;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -141,10 +145,10 @@ export function PlanetaryHorizon({ dimmed = false }: PlanetaryHorizonProps) {
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return;
 
-    const stars = generatePinpointStars();
-    const cityLights = generateCityLights();
+    const stars = generateStars();
     const grainTile = createGrainTile();
     const grainPattern = ctx.createPattern(grainTile, 'repeat');
+    const pulses: PulseWave[] = [];
 
     let width = window.innerWidth;
     let height = window.innerHeight;
@@ -164,248 +168,432 @@ export function PlanetaryHorizon({ dimmed = false }: PlanetaryHorizonProps) {
     const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
     let reducedMotion = reducedMotionQuery.matches;
 
-    let targetCursorX = 0.5;
-    let smoothCursorX = 0.5;
-    let dimMultiplier = dimmedRef.current ? 0.65 : 1;
-    let elapsed = 3.2;
+    const initProfile = MODE_PROFILES[modeRef.current];
+    let pointerActive = false;
+    let pointerPxX = width * 0.5;
+    let pointerPxY = height * 0.45;
+    let smoothPxX = width * 0.5;
+    let smoothPxY = height * 0.45;
+    let pointerStrength = 0;
+    let lumMultiplier = initProfile.luminance;
+    let dragLiftVal = initProfile.dragLift;
+    let elapsed = 2.4;
     let lastTimestamp = performance.now();
     let rafId = 0;
 
     const onPointerMove = (e: PointerEvent) => {
-      if (width <= 0) return;
-      targetCursorX = Math.max(0, Math.min(1, e.clientX / width));
+      if (width <= 0 || height <= 0) return;
+      pointerActive = true;
+      pointerPxX = Math.max(0, Math.min(width, e.clientX));
+      pointerPxY = Math.max(0, Math.min(height, e.clientY));
+    };
+
+    const onPointerLeave = () => {
+      pointerActive = false;
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (reducedMotion || MODE_PROFILES[modeRef.current].interactScale <= 0) return;
+      // Trigger a subtle orbital light ripple on pointer interaction
+      pulses.push({
+        x: e.clientX,
+        y: e.clientY,
+        born: elapsed,
+        maxRadius: Math.min(460, Math.max(240, width * 0.28)),
+      });
+      if (pulses.length > 5) pulses.shift();
     };
 
     const drawFrame = (t: number, dt: number, animate: boolean) => {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      // 1. Deep space vacuum base
+      // 1. Deep Obsidian Space Backdrop
       ctx.globalCompositeOperation = 'source-over';
-      ctx.fillStyle = '#020305';
+      const skyGrad = ctx.createLinearGradient(0, 0, 0, height);
+      skyGrad.addColorStop(0, '#040508');
+      skyGrad.addColorStop(0.55, '#05070C');
+      skyGrad.addColorStop(1, '#060912');
+      ctx.fillStyle = skyGrad;
       ctx.fillRect(0, 0, width, height);
 
-      // Smooth queue-readability dimming (~35% reduction when files are queued) & cursor parallax
-      const targetDim = dimmedRef.current ? 0.65 : 1;
+      const profile = MODE_PROFILES[modeRef.current];
+      const lerpFactor = Math.min(1, dt * 6.5);
       if (animate) {
-        dimMultiplier += (targetDim - dimMultiplier) * Math.min(1, dt * 4.5);
-        smoothCursorX += (targetCursorX - smoothCursorX) * Math.min(1, dt * 3.0);
+        lumMultiplier += (profile.luminance - lumMultiplier) * lerpFactor;
+        dragLiftVal += (profile.dragLift - dragLiftVal) * lerpFactor;
+
+        const targetX = pointerActive && profile.interactScale > 0 ? pointerPxX : width * 0.52;
+        const targetY = pointerActive && profile.interactScale > 0 ? pointerPxY : height * 0.45;
+        const followRate = Math.min(1, dt * 4.2);
+        smoothPxX += (targetX - smoothPxX) * followRate;
+        smoothPxY += (targetY - smoothPxY) * followRate;
+
+        const targetStrength = pointerActive && profile.interactScale > 0 ? profile.interactScale : 0;
+        pointerStrength += (targetStrength - pointerStrength) * Math.min(1, dt * 5.0);
       } else {
-        dimMultiplier = targetDim;
+        lumMultiplier = profile.luminance;
+        dragLiftVal = profile.dragLift;
+        pointerStrength = 0;
       }
 
-      // Gentle cursor parallax (+/- 8px max)
-      const parallaxX = animate ? (smoothCursorX - 0.5) * 16 : 0;
+      const normX = width > 0 ? smoothPxX / width : 0.5;
+      const normY = height > 0 ? smoothPxY / height : 0.5;
+      const motionScale = animate ? profile.motionScale : 0;
+      const interact = animate ? profile.interactScale : 0;
 
-      // Wide Low Earth Orbit (~400km ISS) planetary geometry: gentle sweep across lower viewport
+      // Smooth 2D Orbital Parallax (X + subtle Y horizon tilt)
+      const parallaxX = interact > 0 ? (normX - 0.5) * 28 * interact : 0;
+      const parallaxY = interact > 0 ? (normY - 0.5) * 14 * interact : 0;
+
+      // Sculptural Stylized Planetary Silhouette Geometry
       const halfW = width * 0.5;
-      const sagitta = Math.min(86, Math.max(44, width * 0.062));
+      const sagitta = Math.min(118, Math.max(56, width * 0.084));
       const earthR = (halfW * halfW + sagitta * sagitta) / (2 * sagitta);
-      const apexY = height - Math.min(182, Math.max(96, height * 0.2));
-      const earthX = halfW + parallaxX;
+      const apexY = height - Math.min(228, Math.max(112, height * 0.245)) + parallaxY * 0.65;
+      const earthX = halfW + parallaxX * 0.6;
       const earthY = apexY + earthR;
 
-      // Exact radial altitude h above planetary limb for any screen point (px, py)
       const altitudeAt = (px: number, py: number) => Math.hypot(px - earthX, py - earthY) - earthR;
 
-      // 2. Realistic Astronomical Pinpoint Starfield (sub-pixel dots, zero cross sparkles)
-      const starDriftStep = animate ? (0.015 * (dt * 60)) / Math.max(width, 1) : 0;
+      // Live Solar Crest: blends autonomous orbital drift with cursor X tracking along the curved limb!
+      const driftAngle = (t / 20) * Math.PI * 2;
+      const autoCrestRatio = 0.52 + Math.sin(driftAngle) * 0.1;
+      const cursorCrestRatio = 0.18 + normX * 0.64;
+      const crestRatio =
+        autoCrestRatio * (1 - pointerStrength * 0.78) + cursorCrestRatio * (pointerStrength * 0.78);
+      const crestX = width * crestRatio;
+      const crestDx = crestX - earthX;
+      const crestY = earthY - Math.sqrt(Math.max(1, earthR * earthR - crestDx * crestDx));
+      const breath = 1 + Math.sin(driftAngle * 0.5 + 0.6) * 0.055 * Math.max(0.25, motionScale);
+      const lum = lumMultiplier * breath;
+
+      // 2. Live Atmospheric Depth Wash (follows solar crest & cursor subtly)
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      const washR = Math.max(width, height) * 0.6;
+      const upperWash = ctx.createRadialGradient(
+        crestX,
+        crestY - 36,
+        0,
+        crestX,
+        crestY - 36,
+        washR
+      );
+      upperWash.addColorStop(0, `rgba(70, 142, 255, ${(0.14 * lum).toFixed(4)})`);
+      upperWash.addColorStop(0.32, `rgba(42, 86, 206, ${(0.068 * lum).toFixed(4)})`);
+      upperWash.addColorStop(0.68, `rgba(24, 42, 118, ${(0.024 * lum).toFixed(4)})`);
+      upperWash.addColorStop(1, 'rgba(5, 6, 8, 0)');
+      ctx.fillStyle = upperWash;
+      ctx.fillRect(0, 0, width, height);
+
+      // Subtle Cursor Space Spotlight (interactive light feel across the starfield)
+      if (pointerStrength > 0.01) {
+        const cursorHaloR = 230;
+        const cursorGrad = ctx.createRadialGradient(
+          smoothPxX,
+          smoothPxY,
+          0,
+          smoothPxX,
+          smoothPxY,
+          cursorHaloR
+        );
+        cursorGrad.addColorStop(0, `rgba(98, 168, 255, ${(0.085 * pointerStrength * lum).toFixed(4)})`);
+        cursorGrad.addColorStop(0.45, `rgba(98, 168, 255, ${(0.025 * pointerStrength * lum).toFixed(4)})`);
+        cursorGrad.addColorStop(1, 'rgba(98, 168, 255, 0)');
+        ctx.fillStyle = cursorGrad;
+        ctx.beginPath();
+        ctx.arc(smoothPxX, smoothPxY, cursorHaloR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // 3. Interactive Live Starfield + Magnetic Proximity Brightening & Constellation Links
+      const starDriftStep =
+        motionScale > 0 ? (0.014 * motionScale * (dt * 60)) / Math.max(width, 1) : 0;
+      const starVis = Math.max(0.48, Math.min(1, lumMultiplier));
+      const nearStars: Array<{ x: number; y: number; dist: number }> = [];
+      const interactRadius = 175;
+
       for (let i = 0; i < stars.length; i++) {
         const s = stars[i];
-        if (animate) {
-          s.x += starDriftStep * (0.65 + s.depth * 0.55);
+        if (starDriftStep > 0) {
+          s.x += starDriftStep * (0.55 + s.depth * 0.65);
           if (s.x > 1.01) s.x -= 1.02;
         }
 
-        const sx = s.x * width + parallaxX * (0.18 + s.depth * 0.22);
-        const sy = s.y * height;
+        let sx = s.x * width + parallaxX * (0.2 + s.depth * 0.55);
+        let sy = s.y * height + parallaxY * (0.15 + s.depth * 0.35);
 
-        // Atmospheric extinction: stars fade naturally through the dense lower limb
         const alt = altitudeAt(sx, sy);
-        if (alt <= 8) continue;
-        const extinction = Math.min(1, (alt - 8) / 72);
+        if (alt <= 12) continue;
+        const extinction = Math.min(1, (alt - 12) / 84);
 
-        const scint = animate
-          ? Math.sin(t * s.scintSpeed + s.phase) * s.scintAmp
-          : Math.sin(s.phase) * (s.scintAmp * 0.35);
-        const alpha = Math.max(0.06, Math.min(0.82, s.baseAlpha + scint)) * extinction;
+        let proxBoost = 0;
+        if (pointerStrength > 0.01) {
+          const dx = smoothPxX - sx;
+          const dy = smoothPxY - sy;
+          const dist = Math.hypot(dx, dy);
+          if (dist < interactRadius && dist > 1) {
+            const falloff = 1 - dist / interactRadius;
+            const eased = falloff * falloff;
+            // Subtle magnetic pull toward cursor
+            sx += (dx / dist) * eased * 9 * s.depth * pointerStrength;
+            sy += (dy / dist) * eased * 9 * s.depth * pointerStrength;
+            proxBoost = eased * 0.55 * pointerStrength;
+            if (dist < 145) {
+              nearStars.push({ x: sx, y: sy, dist });
+            }
+          }
+        }
+
+        const scint =
+          motionScale > 0
+            ? Math.sin(t * s.scintSpeed + s.phase) * s.scintAmp * motionScale
+            : Math.sin(s.phase) * (s.scintAmp * 0.25);
+        const alpha =
+          Math.max(0.05, Math.min(0.95, s.baseAlpha + scint + proxBoost)) * extinction * starVis;
+        const radius = s.r * (1 + proxBoost * 0.55);
 
         ctx.globalAlpha = alpha;
-        ctx.fillStyle = s.color;
+        ctx.fillStyle = proxBoost > 0.15 ? '#D8EBFF' : s.color;
         ctx.beginPath();
-        ctx.arc(sx, sy, s.r, 0, Math.PI * 2);
+        ctx.arc(sx, sy, radius, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.globalAlpha = 1;
 
-      // 3. Physically-Based Rayleigh + Mie Atmospheric Horizon
-      // Slow 16s solar-azimuth drift & subtle optical breathing
-      const azimuthPhase = (t / 16) * Math.PI * 2;
-      const solarOffsetRatio = Math.sin(azimuthPhase) * 0.055;
-      const solarX = earthX + width * solarOffsetRatio;
-      const solarDx = solarX - earthX;
-      const solarRimY = earthY - Math.sqrt(Math.max(1, earthR * earthR - solarDx * solarDx));
-      const solarPulse = 1 + Math.sin(azimuthPhase * 0.5 + 0.8) * 0.06;
-      const lum = dimMultiplier * solarPulse;
+      // Whisper-thin constellation filaments connecting closest stars near cursor
+      if (pointerStrength > 0.02 && nearStars.length > 0) {
+        nearStars.sort((a, b) => a.dist - b.dist);
+        const count = Math.min(5, nearStars.length);
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        ctx.lineWidth = 0.75;
+        for (let i = 0; i < count; i++) {
+          const ns = nearStars[i];
+          const lineAlpha = (1 - ns.dist / 145) * 0.22 * pointerStrength * lumMultiplier;
+          ctx.strokeStyle = `rgba(130, 192, 255, ${lineAlpha.toFixed(4)})`;
+          ctx.beginPath();
+          ctx.moveTo(smoothPxX, smoothPxY);
+          ctx.lineTo(ns.x, ns.y);
+          ctx.stroke();
 
-      // Arc angular bounds covering slightly beyond left/right screen edges
-      const spanAngle = Math.asin(Math.min(0.95, (halfW + 120) / earthR));
+          if (i + 1 < count) {
+            const next = nearStars[i + 1];
+            const pairDist = Math.hypot(ns.x - next.x, ns.y - next.y);
+            if (pairDist < 120) {
+              ctx.strokeStyle = `rgba(130, 192, 255, ${(lineAlpha * 0.55).toFixed(4)})`;
+              ctx.beginPath();
+              ctx.moveTo(ns.x, ns.y);
+              ctx.lineTo(next.x, next.y);
+              ctx.stroke();
+            }
+          }
+        }
+        ctx.restore();
+      }
+
+      // 4. Interactive Click Pulse Ripples
+      if (pulses.length > 0) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        for (let i = pulses.length - 1; i >= 0; i--) {
+          const p = pulses[i];
+          const age = t - p.born;
+          const duration = 1.15;
+          if (age < 0 || age >= duration) {
+            pulses.splice(i, 1);
+            continue;
+          }
+          const progress = age / duration;
+          const eased = 1 - Math.pow(1 - progress, 3);
+          const radius = 14 + eased * p.maxRadius;
+          const alpha = (1 - progress) * (1 - progress) * 0.28 * lumMultiplier;
+          ctx.strokeStyle = `rgba(128, 194, 255, ${alpha.toFixed(4)})`;
+          ctx.lineWidth = 1.25;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      const spanAngle = Math.asin(Math.min(0.96, (halfW + 150) / earthR));
       const startAngle = -Math.PI / 2 - spanAngle;
       const endAngle = -Math.PI / 2 + spanAngle;
 
-      // 3A. Exponential Rayleigh Scattering Profile I(h) = I_0 * exp(-h / H) (h = 0..135px)
-      const atmoTop = 138;
-      const rayleighGrad = ctx.createRadialGradient(
-        earthX,
-        earthY,
-        earthR - 1,
-        earthX,
-        earthY,
-        earthR + atmoTop
-      );
-
-      // Sample 14 stops along the exact exponential scale-height curve (zero stepped bands)
-      const stops = [0, 0.008, 0.018, 0.035, 0.06, 0.095, 0.14, 0.21, 0.3, 0.42, 0.56, 0.72, 0.88, 1];
-      for (const u of stops) {
-        const h = u * atmoTop;
-        // Two-scale-height physical model: tight lower stratosphere (H1 = 9px) + upper Rayleigh tail (H2 = 44px)
-        const lower = 0.24 * Math.exp(-h / 9.2);
-        const upper = 0.078 * Math.exp(-h / 44);
-        const alpha = (lower + upper) * lum * (1 - u * u * 0.18);
-
-        // Chromatic shift with altitude: silver-cyan tropopause -> sapphire stratosphere -> deep cobalt upper sky
-        const mix = Math.min(1, h / 34);
-        const rCol = Math.round(135 * (1 - mix) + 18 * mix);
-        const gCol = Math.round(205 * (1 - mix) + 58 * mix);
-        const bCol = Math.round(252 * (1 - mix) + 148 * mix);
-        rayleighGrad.addColorStop(u, `rgba(${rCol}, ${gCol}, ${bCol}, ${Math.max(0, alpha).toFixed(4)})`);
-      }
-
+      // 5. Stylized Planetary Eclipse Atmosphere (Clean Graphic Bands)
       ctx.save();
       ctx.globalCompositeOperation = 'screen';
+
+      // 5A. Wide Cobalt-to-Indigo Atmospheric Halo
+      const haloHeight = 200 + dragLiftVal * 36 + pointerStrength * 14;
+      const haloGrad = ctx.createRadialGradient(
+        earthX,
+        earthY,
+        earthR - 2,
+        earthX,
+        earthY,
+        earthR + haloHeight
+      );
+      haloGrad.addColorStop(0, `rgba(182, 226, 255, ${(0.44 * lum).toFixed(4)})`);
+      haloGrad.addColorStop(0.055, `rgba(98, 168, 255, ${(0.36 * lum).toFixed(4)})`);
+      haloGrad.addColorStop(0.16, `rgba(52, 118, 240, ${(0.19 * lum).toFixed(4)})`);
+      haloGrad.addColorStop(0.36, `rgba(38, 72, 185, ${(0.088 * lum).toFixed(4)})`);
+      haloGrad.addColorStop(0.66, `rgba(34, 42, 128, ${(0.032 * lum).toFixed(4)})`);
+      haloGrad.addColorStop(1, 'rgba(10, 14, 34, 0)');
+
       ctx.beginPath();
-      ctx.arc(earthX, earthY, earthR + atmoTop, startAngle, endAngle);
-      ctx.arc(earthX, earthY, earthR - 1, endAngle, startAngle, true);
+      ctx.arc(earthX, earthY, earthR + haloHeight, startAngle, endAngle);
+      ctx.arc(earthX, earthY, earthR - 2, endAngle, startAngle, true);
       ctx.closePath();
-      ctx.fillStyle = rayleighGrad;
+      ctx.fillStyle = haloGrad;
       ctx.fill();
 
-      // Azimuthal solar-peak atmospheric forward scatter (clipped strictly above horizon limb)
+      // 5B. Live Cursor-Tracked Eclipse Light Bloom (Clipped cleanly above the planet curve)
       ctx.save();
       ctx.beginPath();
-      ctx.arc(earthX, earthY, earthR + atmoTop, startAngle, endAngle);
-      ctx.arc(earthX, earthY, earthR, endAngle, startAngle, true);
+      ctx.arc(earthX, earthY, earthR + haloHeight * 1.25, startAngle, endAngle);
+      ctx.arc(earthX, earthY, earthR - 0.5, endAngle, startAngle, true);
       ctx.closePath();
       ctx.clip();
 
-      const solarScatterRx = width * 0.44;
-      const solarScatterRy = 104;
+      const bloomRx = width * 0.4;
+      const bloomRy = 140 + dragLiftVal * 28 + pointerStrength * 16;
       ctx.save();
-      ctx.translate(solarX, solarRimY - 2);
-      ctx.scale(1, solarScatterRy / Math.max(solarScatterRx, 1));
-      const solarRayleigh = ctx.createRadialGradient(0, 0, 0, 0, 0, solarScatterRx);
-      solarRayleigh.addColorStop(0, `rgba(170, 222, 255, ${(0.22 * lum).toFixed(4)})`);
-      solarRayleigh.addColorStop(0.28, `rgba(56, 138, 232, ${(0.14 * lum).toFixed(4)})`);
-      solarRayleigh.addColorStop(0.64, `rgba(25, 70, 175, ${(0.05 * lum).toFixed(4)})`);
-      solarRayleigh.addColorStop(1, 'rgba(14, 34, 78, 0)');
-      ctx.fillStyle = solarRayleigh;
+      ctx.translate(crestX, crestY - 2);
+      ctx.scale(1, bloomRy / Math.max(bloomRx, 1));
+      const bloomGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, bloomRx);
+      bloomGrad.addColorStop(0, `rgba(226, 244, 255, ${(0.46 * lum).toFixed(4)})`);
+      bloomGrad.addColorStop(0.22, `rgba(98, 168, 255, ${(0.3 * lum).toFixed(4)})`);
+      bloomGrad.addColorStop(0.52, `rgba(79, 108, 245, ${(0.11 * lum).toFixed(4)})`);
+      bloomGrad.addColorStop(1, 'rgba(20, 30, 75, 0)');
+      ctx.fillStyle = bloomGrad;
       ctx.beginPath();
-      ctx.arc(0, 0, solarScatterRx, 0, Math.PI * 2);
+      ctx.arc(0, 0, bloomRx, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
       ctx.restore();
 
-      // 3B. Localized Solar-Peak Mie Scattering (subtle sunrise gold strictly in +/- 20% width, h = 0..5px)
-      const mieRadius = width * 0.21;
-      const mieGrad = ctx.createRadialGradient(
-        solarX,
-        solarRimY + 1,
-        0,
-        solarX,
-        solarRimY + 1,
-        mieRadius
+      // 5C. Concentric Orbital Ring + Live Gliding Orbital Node
+      const orbitRadius = earthR + 30;
+      const clampedRatio = Math.max(0.14, Math.min(0.86, crestRatio));
+      const orbitGrad = ctx.createLinearGradient(0, 0, width, 0);
+      orbitGrad.addColorStop(0, 'rgba(98, 168, 255, 0)');
+      orbitGrad.addColorStop(
+        Math.max(0.03, clampedRatio - 0.34),
+        `rgba(98, 168, 255, ${(0.045 * lum).toFixed(4)})`
       );
-      mieGrad.addColorStop(0, `rgba(255, 182, 102, ${(0.32 * lum).toFixed(4)})`);
-      mieGrad.addColorStop(0.42, `rgba(218, 126, 48, ${(0.14 * lum).toFixed(4)})`);
-      mieGrad.addColorStop(0.75, `rgba(180, 88, 16, ${(0.05 * lum).toFixed(4)})`);
-      mieGrad.addColorStop(1, 'rgba(180, 88, 16, 0)');
+      orbitGrad.addColorStop(clampedRatio, `rgba(182, 228, 255, ${(0.16 * lum).toFixed(4)})`);
+      orbitGrad.addColorStop(
+        Math.min(0.97, clampedRatio + 0.34),
+        `rgba(98, 168, 255, ${(0.045 * lum).toFixed(4)})`
+      );
+      orbitGrad.addColorStop(1, 'rgba(98, 168, 255, 0)');
 
-      ctx.strokeStyle = mieGrad;
-      ctx.lineWidth = 4.2;
+      ctx.strokeStyle = orbitGrad;
+      ctx.lineWidth = 0.9;
       ctx.beginPath();
-      ctx.arc(earthX, earthY, earthR + 1.8, startAngle, endAngle);
+      ctx.arc(earthX, earthY, orbitRadius, startAngle, endAngle);
       ctx.stroke();
 
-      // 3C. Razor-Thin Tropopause Optical Edge (1.2px silver-cyan tapering to cool sapphire on flanks)
-      const edgeGrad = ctx.createLinearGradient(0, 0, width, 0);
-      const centerStop = Math.max(0.25, Math.min(0.75, solarX / Math.max(width, 1)));
-      edgeGrad.addColorStop(0, `rgba(56, 130, 220, ${(0.14 * lum).toFixed(4)})`);
-      edgeGrad.addColorStop(Math.max(0.05, centerStop - 0.34), `rgba(56, 130, 220, ${(0.24 * lum).toFixed(4)})`);
-      edgeGrad.addColorStop(Math.max(0.08, centerStop - 0.14), `rgba(145, 206, 250, ${(0.52 * lum).toFixed(4)})`);
-      edgeGrad.addColorStop(centerStop, `rgba(215, 238, 255, ${(0.72 * lum).toFixed(4)})`);
-      edgeGrad.addColorStop(Math.min(0.92, centerStop + 0.14), `rgba(145, 206, 250, ${(0.52 * lum).toFixed(4)})`);
-      edgeGrad.addColorStop(Math.min(0.95, centerStop + 0.34), `rgba(56, 130, 220, ${(0.24 * lum).toFixed(4)})`);
-      edgeGrad.addColorStop(1, `rgba(56, 130, 220, ${(0.14 * lum).toFixed(4)})`);
+      // Subtle orbiting beacon dot gliding smoothly across the orbital arc
+      const beaconPhase = ((t * 0.045) % 1) * 2 - 1; // -1..1
+      const beaconAngle = -Math.PI / 2 + beaconPhase * spanAngle * 0.88;
+      const bx = earthX + Math.cos(beaconAngle) * orbitRadius;
+      const by = earthY + Math.sin(beaconAngle) * orbitRadius;
+      const beaconEdgeFade = Math.max(0, 1 - Math.abs(beaconPhase));
+      if (beaconEdgeFade > 0.02) {
+        const bGlow = ctx.createRadialGradient(bx, by, 0, bx, by, 14);
+        bGlow.addColorStop(0, `rgba(220, 242, 255, ${(0.72 * beaconEdgeFade * lum).toFixed(4)})`);
+        bGlow.addColorStop(0.35, `rgba(98, 168, 255, ${(0.28 * beaconEdgeFade * lum).toFixed(4)})`);
+        bGlow.addColorStop(1, 'rgba(98, 168, 255, 0)');
+        ctx.fillStyle = bGlow;
+        ctx.beginPath();
+        ctx.arc(bx, by, 14, 0, Math.PI * 2);
+        ctx.fill();
 
-      ctx.strokeStyle = edgeGrad;
-      ctx.lineWidth = 1.25;
+        ctx.fillStyle = `rgba(244, 248, 255, ${(0.92 * beaconEdgeFade * lum).toFixed(4)})`;
+        ctx.beginPath();
+        ctx.arc(bx, by, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 5D. Crisp Luminous Crescent Rim Edge
+      const rimGrad = ctx.createLinearGradient(0, 0, width, 0);
+      rimGrad.addColorStop(0, `rgba(72, 128, 235, ${(0.12 * lum).toFixed(4)})`);
+      rimGrad.addColorStop(
+        Math.max(0.04, clampedRatio - 0.3),
+        `rgba(98, 168, 255, ${(0.38 * lum).toFixed(4)})`
+      );
+      rimGrad.addColorStop(
+        Math.max(0.07, clampedRatio - 0.13),
+        `rgba(172, 218, 255, ${(0.78 * lum).toFixed(4)})`
+      );
+      rimGrad.addColorStop(clampedRatio, `rgba(242, 250, 255, ${(0.98 * lum).toFixed(4)})`);
+      rimGrad.addColorStop(
+        Math.min(0.93, clampedRatio + 0.13),
+        `rgba(172, 218, 255, ${(0.78 * lum).toFixed(4)})`
+      );
+      rimGrad.addColorStop(
+        Math.min(0.96, clampedRatio + 0.3),
+        `rgba(98, 168, 255, ${(0.38 * lum).toFixed(4)})`
+      );
+      rimGrad.addColorStop(1, `rgba(72, 128, 235, ${(0.12 * lum).toFixed(4)})`);
+
+      ctx.strokeStyle = rimGrad;
+      ctx.lineWidth = 4.8 + dragLiftVal * 1.4;
+      ctx.globalAlpha = 0.36;
+      ctx.beginPath();
+      ctx.arc(earthX, earthY, earthR + 1.2, startAngle, endAngle);
+      ctx.stroke();
+
+      ctx.globalAlpha = 1;
+      ctx.lineWidth = 1.7 + dragLiftVal * 0.35;
       ctx.beginPath();
       ctx.arc(earthX, earthY, earthR + 0.4, startAngle, endAngle);
       ctx.stroke();
       ctx.restore();
 
-      // 4. Dark Orbital Night-Side Earth Below the Limb (h < 0)
+      // 6. Sculptural Dark Planet Silhouette (Clean Obsidian Disc + Subtle Inner Light Spill)
       ctx.save();
       ctx.globalCompositeOperation = 'source-over';
       ctx.beginPath();
       ctx.arc(earthX, earthY, earthR, 0, Math.PI * 2);
       ctx.closePath();
 
-      // Rapid 2px soft limb shadow attenuation into deep #020305 planetary night shadow
-      const limbShadow = ctx.createRadialGradient(
+      const bodyGrad = ctx.createRadialGradient(
         earthX,
         earthY,
-        Math.max(1, earthR - 6),
+        Math.max(1, earthR - 48),
         earthX,
         earthY,
         earthR
       );
-      limbShadow.addColorStop(0, '#020305');
-      limbShadow.addColorStop(0.68, '#020408');
-      limbShadow.addColorStop(1, 'rgba(9, 18, 34, 0.96)');
-      ctx.fillStyle = limbShadow;
+      bodyGrad.addColorStop(0, '#040507');
+      bodyGrad.addColorStop(0.72, '#05070B');
+      bodyGrad.addColorStop(0.94, '#091122');
+      bodyGrad.addColorStop(1, `rgba(48, 102, 192, ${(0.45 * lum).toFixed(4)})`);
+      ctx.fillStyle = bodyGrad;
       ctx.fill();
 
-      // Clip inside planet night-side disc for microscopic distant orbital city light clusters
       ctx.clip();
-      const rotDrift = (t * 0.015 * 60) / Math.max(earthR, 1);
-      const visibleDepth = Math.max(70, height - apexY);
-
-      for (let i = 0; i < cityLights.length; i++) {
-        const cl = cityLights[i];
-        // Wrap angle gently across the visible hemisphere arc
-        let ang = cl.angleOffset + rotDrift;
-        const wrapSpan = 0.56;
-        ang = ((((ang + wrapSpan * 0.5) % wrapSpan) + wrapSpan) % wrapSpan) - wrapSpan * 0.5;
-
-        const rLocal = earthR - 7 - cl.depthRatio * (visibleDepth * 0.92);
-        const theta = -Math.PI / 2 + ang;
-        const lx = earthX + Math.cos(theta) * rLocal;
-        const ly = earthY + Math.sin(theta) * rLocal;
-
-        if (lx < -4 || lx > width + 4 || ly < apexY + 4 || ly > height + 4) continue;
-
-        // Perspective limb foreshortening fade near edges
-        const edgeFade = Math.max(0, 1 - Math.abs(ang) / (spanAngle * 0.95));
-        ctx.globalAlpha = cl.alpha * edgeFade * dimMultiplier;
-        ctx.fillStyle = cl.color;
-        ctx.beginPath();
-        ctx.arc(lx, ly, cl.r, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.globalAlpha = 1;
+      const innerRim = ctx.createRadialGradient(
+        crestX,
+        crestY + 8,
+        0,
+        crestX,
+        crestY + 8,
+        width * 0.34
+      );
+      innerRim.addColorStop(0, `rgba(98, 168, 255, ${(0.14 * lum).toFixed(4)})`);
+      innerRim.addColorStop(0.45, `rgba(40, 82, 168, ${(0.05 * lum).toFixed(4)})`);
+      innerRim.addColorStop(1, 'rgba(4, 5, 7, 0)');
+      ctx.fillStyle = innerRim;
+      ctx.fillRect(0, apexY - 14, width, height - apexY + 28);
       ctx.restore();
 
-      // 5. Fine Monochrome Photographic Sensor Grain across full frame (zero seams, eliminates 8-bit banding)
+      // 7. Micro-Grain Anti-Banding Pass
       if (grainPattern) {
         ctx.save();
         ctx.globalCompositeOperation = 'screen';
@@ -420,20 +608,52 @@ export function PlanetaryHorizon({ dimmed = false }: PlanetaryHorizonProps) {
         rafId = 0;
         return;
       }
+
+      const profile = MODE_PROFILES[modeRef.current];
+
+      if (modeRef.current === 'converting') {
+        lumMultiplier = profile.luminance;
+        dragLiftVal = 0;
+        drawFrame(elapsed, 0, false);
+        rafId = 0;
+        return;
+      }
+
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTimestamp) / 1000));
       lastTimestamp = now;
-      elapsed += dt;
+      elapsed += dt * Math.max(0.25, profile.motionScale);
       drawFrame(elapsed, dt, true);
+
+      if (
+        profile.pauseWhenSettled &&
+        Math.abs(lumMultiplier - profile.luminance) < 0.008 &&
+        Math.abs(dragLiftVal - profile.dragLift) < 0.008
+      ) {
+        lumMultiplier = profile.luminance;
+        dragLiftVal = profile.dragLift;
+        drawFrame(elapsed, 0, false);
+        rafId = 0;
+        return;
+      }
+
       rafId = window.requestAnimationFrame(tick);
     };
 
     const startLoop = () => {
-      if (rafId) return;
       if (reducedMotion) {
         drawFrame(elapsed, 0, false);
         return;
       }
       if (document.hidden) return;
+      if (modeRef.current === 'converting') {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        drawFrame(elapsed, 0, false);
+        return;
+      }
+      if (rafId) return;
       lastTimestamp = performance.now();
       rafId = window.requestAnimationFrame(tick);
     };
@@ -442,6 +662,10 @@ export function PlanetaryHorizon({ dimmed = false }: PlanetaryHorizonProps) {
       if (!rafId) return;
       window.cancelAnimationFrame(rafId);
       rafId = 0;
+    };
+
+    wakeRef.current = () => {
+      startLoop();
     };
 
     const onVisibilityChange = () => {
@@ -461,13 +685,15 @@ export function PlanetaryHorizon({ dimmed = false }: PlanetaryHorizonProps) {
 
     const onResize = () => {
       resize();
-      if (reducedMotion) {
+      if (reducedMotion || rafId === 0) {
         drawFrame(elapsed, 0, false);
       }
     };
 
     window.addEventListener('resize', onResize);
     window.addEventListener('pointermove', onPointerMove, { passive: true });
+    window.addEventListener('pointerdown', onPointerDown, { passive: true });
+    document.addEventListener('mouseleave', onPointerLeave);
     document.addEventListener('visibilitychange', onVisibilityChange);
     reducedMotionQuery.addEventListener('change', onReducedMotionChange);
 
@@ -475,26 +701,26 @@ export function PlanetaryHorizon({ dimmed = false }: PlanetaryHorizonProps) {
     startLoop();
 
     return () => {
+      wakeRef.current = null;
       stopLoop();
       window.removeEventListener('resize', onResize);
       window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('mouseleave', onPointerLeave);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       reducedMotionQuery.removeEventListener('change', onReducedMotionChange);
     };
   }, []);
 
-  // Re-render static frame immediately if dimmed changes while reduced-motion is enabled
   useEffect(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      window.dispatchEvent(new Event('resize'));
-    }
-  }, [dimmed]);
+    wakeRef.current?.();
+  }, [effectiveMode]);
 
   return (
     <div
       aria-hidden="true"
-      data-horizon-dimmed={dimmed ? 'true' : 'false'}
-      className="pointer-events-none fixed inset-0 z-0 overflow-hidden select-none bg-[#020305]"
+      data-horizon-mode={effectiveMode}
+      className="pointer-events-none fixed inset-0 z-0 overflow-hidden select-none bg-[#050608]"
     >
       <canvas ref={canvasRef} className="block h-full w-full" />
     </div>

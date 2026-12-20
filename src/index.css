@@ -5,48 +5,57 @@
   --font-sans: "Mona Sans", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
   --ease-entrance: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --ease-press: cubic-bezier(0.2, 0, 0, 1);
-  --ease-shutter: cubic-bezier(0.22, 1, 0.36, 1);
-  --ease-aperture: cubic-bezier(0.2, 0, 0, 1);
 }
 
-/* CSS Houdini Angle Property for Razor-Sharp 1px Specular Edge-Sweep */
-@property --light-angle {
-  syntax: "<angle>";
-  initial-value: 0deg;
-  inherits: false;
-}
-
-/* Deep Obsidian Optical Surfaces & Tokens */
+/* ============================================================================
+   ToneSync Centralized Design Tokens
+   ============================================================================ */
 :root {
-  --surface-recess: #020305;
-  --surface-well: #020305;
-  --surface-card: #090B10;
-  --surface-inspector: #0B0D12;
-  --surface-control: #131620;
-  --border-hairline: rgba(255, 255, 255, 0.08);
-  --border-top-lit: rgba(255, 255, 255, 0.10);
-  --accent-steel: #4A6B86;
-  --accent-indicator: #38BDF8;
-  --accent-indicator-bright: #7DD3FC;
-  --text-mist: #8A8F9E;
-  --text-subtitle: #8A8F9E;
-  --text-silver: #CBD5E1;
-  --text-crisp: #F4F7FB;
-  --text-pure: #FFFFFF;
+  /* Core Surfaces */
+  --bg-base: #050608;
+  --surface-base: #101216;
+  --surface-elevated: #181B21;
+  --surface-interactive: #22262E;
 
-  /* Snappy Workstation Motion Tokens */
+  /* Borders */
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-default: rgba(255, 255, 255, 0.10);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --border-highlight: rgba(255, 255, 255, 0.09);
+
+  /* Typography */
+  --text-primary: #F4F6FA;
+  --text-secondary: #A1A8B5;
+  --text-muted: #6E7685;
+
+  /* Brand & Semantic Accents */
+  --accent-blue: #62A8FF;
+  --status-success: #4ADE9C;
+  --status-warning: #F5BC62;
+  --status-error: #F87171;
+
+  /* File Format Identity Colors */
+  --kind-aep: #A78BFA;
+  --kind-ffx: #67DFF5;
+  --kind-prproj: #818CF8;
+
+  /* Motion Curves & Durations */
   --ease-entrance: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --ease-press: cubic-bezier(0.2, 0, 0, 1);
-  --ease-shutter: cubic-bezier(0.22, 1, 0.36, 1);
-  --ease-aperture: cubic-bezier(0.2, 0, 0, 1);
-  --dur-press: 100ms;
-  --dur-micro: 150ms;
-  --dur-popover: 160ms;
-  --dur-backdrop-in: 180ms;
-  --dur-modal-in: 200ms;
+  --dur-press: 90ms;
+  --dur-hover: 140ms;
+  --dur-drag: 180ms;
+  --dur-tab: 160ms;
+  --dur-modal: 190ms;
+  --dur-queue: 200ms;
   --dur-toast: 220ms;
-  --dur-collapse: 240ms;
+  --dur-drop: 230ms;
+  --dur-workspace: 250ms;
+  --dur-success: 260ms;
+  --dur-entrance: 340ms;
 }
 
 @layer base {
@@ -55,8 +64,8 @@
     font-family: var(--font-sans);
     font-variation-settings: "wdth" 100;
     font-variant-numeric: tabular-nums;
-    background-color: var(--surface-well);
-    color: var(--text-crisp);
+    background-color: var(--bg-base);
+    color: var(--text-primary);
     color-scheme: dark;
     overflow-x: clip;
     -webkit-font-smoothing: antialiased;
@@ -73,8 +82,7 @@
 
   code,
   kbd {
-    font-family: var(--font-sans);
-    font-variation-settings: "wdth" 92;
+    font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
 
@@ -92,12 +100,11 @@
   }
 
   .font-tech-compact {
-    font-family: var(--font-sans);
-    font-variation-settings: "wdth" 92;
+    font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
 
-  /* Base-layer interaction affordances (antislop R-39) */
+  /* Interactive cursor affordances */
   a[href],
   button:not(:disabled),
   summary,
@@ -119,188 +126,207 @@
     cursor: not-allowed;
   }
 
-  /* Crisp keyboard focus ring (antislop R-32) */
+  /* WCAG 2.2 AA visible focus indicator */
   :is(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
-    outline: 2px solid var(--accent-indicator);
+    outline: 2px solid var(--accent-blue);
     outline-offset: 2px;
   }
 }
 
-/* Deep Obsidian Optical Surface & Edge Treatments */
 @layer components {
-  .instrument-surface {
-    background-color: rgba(9, 11, 16, 0.9);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  .ts-surface {
+    background-color: rgba(16, 18, 22, 0.92);
+    border: 1px solid var(--border-subtle);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   }
 
-  .m3-panel {
-    position: relative;
-    background-color: rgba(9, 11, 16, 0.92);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
-    border-radius: 12px;
-  }
-
-  /* Studio elevated card with crisp 1px top-edge highlight */
-  .ts-bottom-cobalt {
-    background-color: rgba(9, 11, 16, 0.92);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
-  }
-
-  .ts-hero-gradient {
-    background: linear-gradient(180deg, #FFFFFF 0%, #CBD5E1 100%);
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-  }
-
-  /* Crisp 1px Specular Perimeter Edge & Cursor-Tracking Spotlight (Zero Outer Blur) */
-  .ts-optical-edge {
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    padding: 1px;
-    pointer-events: none;
-    -webkit-mask:
-      linear-gradient(#fff 0 0) content-box,
-      linear-gradient(#fff 0 0);
-    -webkit-mask-composite: xor;
-    mask:
-      linear-gradient(#fff 0 0) content-box,
-      linear-gradient(#fff 0 0);
-    mask-composite: exclude;
-  }
-
-  .ts-optical-edge-idle {
-    background: linear-gradient(
-      180deg,
-      rgba(255, 255, 255, 0.12) 0%,
-      rgba(255, 255, 255, 0.02) 100%
-    );
-    transition: opacity 200ms var(--ease-entrance);
-  }
-
-  .ts-optical-edge-sweep {
-    background: conic-gradient(
-      from var(--light-angle),
-      transparent 0deg,
-      transparent 270deg,
-      rgba(56, 189, 248, 0.85) 308deg,
-      rgba(129, 140, 248, 0.9) 334deg,
-      transparent 360deg
-    );
-    animation: tsFlowingLightRotate 2.4s linear infinite;
-    transition: opacity 220ms var(--ease-entrance);
-  }
-
-  .ts-cursor-sheen {
-    background: radial-gradient(
-      360px circle at var(--mouse-x, 50%) var(--mouse-y, 50%),
-      rgba(56, 189, 248, 0.085),
-      transparent 72%
-    );
-    opacity: var(--mouse-active, 0);
-    transition: opacity 200ms var(--ease-entrance);
-  }
-
-  .ts-cursor-border-glow {
-    background: radial-gradient(
-      260px circle at var(--mouse-x, 50%) var(--mouse-y, 50%),
-      rgba(56, 189, 248, 0.55),
-      rgba(99, 102, 241, 0.25) 45%,
-      transparent 72%
-    );
-    opacity: var(--mouse-active, 0);
-    transition: opacity 200ms var(--ease-entrance);
-  }
-
-  .ts-inner-cobalt-active {
-    background: transparent;
-    transition: opacity 220ms var(--ease-entrance);
+  .ts-surface-elevated {
+    background-color: var(--surface-elevated);
+    border: 1px solid var(--border-default);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.07),
+      0 24px 64px rgba(0, 0, 0, 0.72);
   }
 
   .keycap-hint {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 17px;
-    height: 17px;
+    min-width: 18px;
+    height: 18px;
     padding: 0 5px;
-    border-radius: 4px;
-    font-family: var(--font-sans);
-    font-variation-settings: "wdth" 92;
-    font-variant-numeric: tabular-nums;
-    font-size: 9.5px;
+    border-radius: 5px;
+    font-family: var(--font-mono);
+    font-size: 10px;
     font-weight: 500;
     line-height: 1;
-    color: #CBD5E1;
-    background-color: #050507;
+    color: var(--text-secondary);
+    background-color: #090B0E;
     border: 1px solid rgba(255, 255, 255, 0.12);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   }
 
-  /* Secondary / Toolbar Tactile Button Detent */
-  .studio-tactile,
-  .m3-btn-morph {
+  .ts-kbd-hint {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .studio-tactile {
     transition:
-      background-color var(--dur-micro) var(--ease-press),
-      border-color var(--dur-micro) var(--ease-press),
-      color var(--dur-micro) var(--ease-press),
-      opacity var(--dur-micro) var(--ease-press),
+      background-color var(--dur-hover) var(--ease-standard),
+      border-color var(--dur-hover) var(--ease-standard),
+      color var(--dur-hover) var(--ease-standard),
+      opacity var(--dur-hover) var(--ease-standard),
       transform var(--dur-press) var(--ease-press);
   }
 
-  .studio-tactile:not(:disabled):active,
-  .m3-btn-morph:not(:disabled):active {
+  .studio-tactile:not(:disabled):active {
     transform: scale(0.98);
   }
 
-  /* Project Inspector Crisp 1px Top Accent & Optical Tab Bar */
-  .ts-modal-hairline {
-    background: linear-gradient(
-      90deg,
-      transparent 10%,
-      rgba(96, 165, 250, 0.55) 50%,
-      transparent 90%
-    );
-  }
-
-  .ts-tab-optical-bar {
-    background: linear-gradient(
-      90deg,
-      rgba(96, 165, 250, 0.75),
-      #60A5FA,
-      rgba(147, 197, 253, 0.9)
-    );
-  }
-
-  /* Icon Micro-Interactions */
   .ts-arrow-nudge {
     transition: transform 180ms var(--ease-entrance);
   }
 
   .group:hover .ts-arrow-nudge {
-    transform: translate(2px, -2px);
+    transform: translate(2.5px, -2.5px);
   }
 
-  .ts-gear-spin {
+  /* Bespoke Semantic Icon Micro-Animations (triggered on parent .group / button / a hover) */
+  .ts-ico-gear {
+    transition: transform 280ms var(--ease-entrance);
+  }
+  .group:hover .ts-ico-gear,
+  button:hover .ts-ico-gear {
+    transform: rotate(90deg);
+  }
+
+  .ts-ico-plus {
     transition: transform 220ms var(--ease-entrance);
   }
-
-  .group:hover .ts-gear-spin {
-    transform: rotate(45deg);
+  .group:hover .ts-ico-plus,
+  button:hover .ts-ico-plus {
+    transform: rotate(90deg) scale(1.08);
   }
 
-  /* Smooth CSS Grid Accordion (Hex Debug Drawer & Queue Item Exit) */
+  .ts-ico-close {
+    transition: transform 200ms var(--ease-entrance);
+  }
+  .group:hover .ts-ico-close,
+  button:hover .ts-ico-close {
+    transform: rotate(90deg);
+  }
+
+  .ts-ico-spin-half {
+    transition: transform 320ms var(--ease-entrance);
+  }
+  .group:hover .ts-ico-spin-half,
+  button:hover .ts-ico-spin-half {
+    transform: rotate(180deg);
+  }
+
+  .ts-ico-upload,
+  .ts-ico-download,
+  .ts-ico-heart,
+  .ts-ico-trash,
+  .ts-ico-search,
+  .ts-ico-folder,
+  .ts-ico-shield,
+  .ts-ico-code,
+  .ts-ico-binary,
+  .ts-ico-wand,
+  .ts-ico-pop,
+  .ts-ico-tilt {
+    transform-origin: center;
+  }
+
+  .group:hover .ts-ico-upload,
+  button:hover .ts-ico-upload {
+    animation: tsIcoUpload 380ms var(--ease-entrance);
+  }
+
+  .group:hover .ts-ico-download,
+  button:hover .ts-ico-download {
+    animation: tsIcoDownload 380ms var(--ease-entrance);
+  }
+
+  .group:hover .ts-ico-heart,
+  a:hover .ts-ico-heart {
+    animation: tsIcoHeart 520ms var(--ease-entrance);
+  }
+
+  .group:hover .ts-ico-trash,
+  button:hover .ts-ico-trash {
+    animation: tsIcoWiggle 360ms ease-in-out;
+  }
+
+  .group:hover .ts-ico-search,
+  button:hover .ts-ico-search {
+    animation: tsIcoSearch 420ms var(--ease-entrance);
+  }
+
+  .group:hover .ts-ico-folder,
+  button:hover .ts-ico-folder {
+    animation: tsIcoFolder 360ms var(--ease-entrance);
+  }
+
+  .group:hover .ts-ico-shield,
+  button:hover .ts-ico-shield {
+    animation: tsIcoShield 420ms var(--ease-entrance);
+  }
+
+  .group:hover .ts-ico-code,
+  button:hover .ts-ico-code {
+    animation: tsIcoCode 380ms var(--ease-entrance);
+  }
+
+  .group:hover .ts-ico-binary,
+  button:hover .ts-ico-binary {
+    animation: tsIcoBinary 420ms steps(2, end);
+  }
+
+  .group:hover .ts-ico-wand,
+  button:hover .ts-ico-wand {
+    animation: tsIcoWand 420ms var(--ease-entrance);
+  }
+
+  .group:hover .ts-ico-pop,
+  button:hover .ts-ico-pop,
+  a:hover .ts-ico-pop {
+    animation: tsIcoPop 300ms var(--ease-entrance);
+  }
+
+  .group:hover .ts-ico-tilt,
+  button:hover .ts-ico-tilt {
+    animation: tsIcoTilt 360ms var(--ease-entrance);
+  }
+
+  /* Glossy light sweep across center Fx card on dropzone hover */
+  .ts-card-sheen {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(
+      115deg,
+      transparent 20%,
+      rgba(255, 255, 255, 0.22) 50%,
+      transparent 80%
+    );
+    transform: translateX(-130%);
+  }
+
+  .group\/drop:hover .ts-card-sheen {
+    animation: tsCardSheenSweep 520ms var(--ease-entrance);
+  }
+
+  /* Smooth CSS Grid Accordion / Adaptive Hero Collapse */
   .ts-collapse-grid {
     display: grid;
     grid-template-rows: 0fr;
     opacity: 0;
     transition:
-      grid-template-rows var(--dur-collapse) var(--ease-entrance),
-      opacity 200ms var(--ease-press);
+      grid-template-rows var(--dur-workspace) var(--ease-entrance),
+      opacity 180ms var(--ease-standard);
   }
 
   .ts-collapse-grid[data-expanded="true"] {
@@ -320,75 +346,20 @@
   }
 }
 
+/* Hide keyboard hints on touch-primary devices */
+@media (hover: none), (pointer: coarse) {
+  .ts-kbd-hint {
+    display: none !important;
+  }
+}
+
 /* ============================================================================
-   GPU-Only Keyframes: Specular Edge-Sweep, Top Flare, Entrances & Inspector
+   GPU-Accelerated Keyframes (Transform & Opacity Priority)
    ============================================================================ */
-@keyframes tsFlowingLightRotate {
-  from {
-    --light-angle: 0deg;
-  }
-  to {
-    --light-angle: 360deg;
-  }
-}
-
-@keyframes tsIconUpShimmer {
-  0% {
-    transform: translateY(110%);
-    opacity: 0;
-  }
-  25% {
-    opacity: 1;
-  }
-  100% {
-    transform: translateY(-110%);
-    opacity: 0;
-  }
-}
-
-@keyframes tsTopFlareSweep {
-  0% {
-    transform: translateX(-110%);
-    opacity: 0;
-  }
-  20% {
-    opacity: 1;
-  }
-  80% {
-    opacity: 0.9;
-  }
-  100% {
-    transform: translateX(110%);
-    opacity: 0;
-  }
-}
-
 @keyframes tsNavSlideDown {
   from {
     opacity: 0;
     transform: translate3d(0, -6px, 0);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
-}
-
-@keyframes tsEyebrowSettle {
-  from {
-    opacity: 0;
-    letter-spacing: 0.22em;
-  }
-  to {
-    opacity: 1;
-    letter-spacing: 0.16em;
-  }
-}
-
-@keyframes tsHeadlineMaskUp {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 10px, 0);
   }
   to {
     opacity: 1;
@@ -407,23 +378,26 @@
   }
 }
 
-@keyframes tsStatusPulse {
-  0%, 100% {
-    opacity: 1;
-    transform: scale(1);
+@keyframes tsQueueRowIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
   }
-  50% {
-    opacity: 0.48;
-    transform: scale(0.84);
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
   }
 }
 
-@keyframes tsDragFloat {
-  0%, 100% {
-    transform: translate3d(0, -3px, 0);
+@keyframes tsDropSettle {
+  0% {
+    transform: scale(0.992);
   }
-  50% {
-    transform: translate3d(0, -7px, 0);
+  60% {
+    transform: scale(1.003);
+  }
+  100% {
+    transform: scale(1);
   }
 }
 
@@ -439,11 +413,11 @@
 @keyframes tsModalScaleIn {
   from {
     opacity: 0;
-    transform: scale(0.97);
+    transform: scale(0.975) translate3d(0, 4px, 0);
   }
   to {
     opacity: 1;
-    transform: scale(1);
+    transform: scale(1) translate3d(0, 0, 0);
   }
 }
 
@@ -461,7 +435,18 @@
 @keyframes tsToastSlideIn {
   from {
     opacity: 0;
-    transform: translate3d(0, 8px, 0);
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes tsTabContentIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
   }
   to {
     opacity: 1;
@@ -472,11 +457,11 @@
 @keyframes tsCheckPop {
   0% {
     opacity: 0.4;
-    transform: scale(0.72);
+    transform: scale(0.76);
   }
   65% {
     opacity: 1;
-    transform: scale(1.12);
+    transform: scale(1.1);
   }
   100% {
     opacity: 1;
@@ -484,88 +469,184 @@
   }
 }
 
-@keyframes tsTimelineBarWipe {
+@keyframes tsProgressIndeterminate {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(320%, 0, 0);
+  }
+}
+
+@keyframes tsTimelineBarIn {
   from {
-    opacity: 0.25;
-    clip-path: inset(0 100% 0 0);
+    opacity: 0;
+    transform: scaleX(0.92);
   }
   to {
     opacity: 1;
-    clip-path: inset(0 0 0 0);
+    transform: scaleX(1);
   }
 }
 
+/* Bespoke Icon Micro-Animation Keyframes */
+@keyframes tsIcoUpload {
+  0% { transform: translateY(0); }
+  45% { transform: translateY(-3.5px) scale(1.06); }
+  100% { transform: translateY(0) scale(1); }
+}
+
+@keyframes tsIcoDownload {
+  0% { transform: translateY(0); }
+  45% { transform: translateY(3px) scale(1.06); }
+  100% { transform: translateY(0) scale(1); }
+}
+
+@keyframes tsIcoHeart {
+  0% { transform: scale(1); }
+  25% { transform: scale(1.24); }
+  48% { transform: scale(0.95); }
+  72% { transform: scale(1.16); }
+  100% { transform: scale(1); }
+}
+
+@keyframes tsIcoWiggle {
+  0% { transform: rotate(0deg); }
+  25% { transform: rotate(-12deg); }
+  55% { transform: rotate(10deg); }
+  80% { transform: rotate(-5deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes tsIcoSearch {
+  0% { transform: translate(0, 0) rotate(0deg); }
+  40% { transform: translate(1.5px, -1.5px) rotate(-10deg) scale(1.08); }
+  75% { transform: translate(-1px, 0.5px) rotate(4deg); }
+  100% { transform: translate(0, 0) rotate(0deg); }
+}
+
+@keyframes tsIcoFolder {
+  0% { transform: translateY(0) scale(1); }
+  45% { transform: translateY(-2.5px) rotate(-5deg) scale(1.08); }
+  100% { transform: translateY(0) rotate(0deg) scale(1); }
+}
+
+@keyframes tsIcoShield {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.14) translateY(-1px); }
+  100% { transform: scale(1); }
+}
+
+@keyframes tsIcoCode {
+  0% { transform: scaleX(1); }
+  45% { transform: scaleX(1.16) scaleY(0.96); }
+  100% { transform: scaleX(1); }
+}
+
+@keyframes tsIcoBinary {
+  0% { opacity: 1; transform: translateY(0); }
+  35% { opacity: 0.65; transform: translateY(-1.5px); }
+  70% { opacity: 1; transform: translateY(1px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes tsIcoWand {
+  0% { transform: rotate(0deg) scale(1); }
+  40% { transform: rotate(-16deg) scale(1.12); }
+  75% { transform: rotate(8deg) scale(1.05); }
+  100% { transform: rotate(0deg) scale(1); }
+}
+
+@keyframes tsIcoPop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.16); }
+  100% { transform: scale(1); }
+}
+
+@keyframes tsIcoTilt {
+  0% { transform: rotate(0deg) scale(1); }
+  45% { transform: rotate(-9deg) scale(1.08); }
+  100% { transform: rotate(0deg) scale(1); }
+}
+
+@keyframes tsCardSheenSweep {
+  from { transform: translateX(-130%); }
+  to { transform: translateX(130%); }
+}
+
 .ts-nav-enter {
-  animation: tsNavSlideDown 240ms var(--ease-entrance) both;
+  animation: tsNavSlideDown 280ms var(--ease-entrance) both;
 }
 
-.ts-eyebrow-enter {
-  animation: tsEyebrowSettle 350ms var(--ease-entrance) both;
-}
-
-.ts-headline-line {
-  display: block;
-  animation: tsHeadlineMaskUp 320ms var(--ease-entrance) var(--ts-line-delay, 60ms) both;
+.ts-hero-enter {
+  animation: tsStageRise var(--dur-entrance) var(--ease-entrance) both;
 }
 
 .ts-stagger-sub {
-  animation: tsStageRise 220ms var(--ease-entrance) 40ms both;
+  animation: tsStageRise var(--dur-entrance) var(--ease-entrance) 50ms both;
 }
 
 .ts-stagger-drop {
-  animation: tsStageRise 240ms var(--ease-entrance) 80ms both;
+  animation: tsStageRise var(--dur-entrance) var(--ease-entrance) 90ms both;
 }
 
 .ts-stagger-strip {
-  animation: tsStageRise 240ms var(--ease-entrance) 120ms both;
+  animation: tsStageRise var(--dur-entrance) var(--ease-entrance) 140ms both;
 }
 
 .ts-queue-enter {
-  animation: tsStageRise 260ms var(--ease-entrance) var(--ts-row-delay, 0ms) both;
+  animation: tsQueueRowIn var(--dur-queue) var(--ease-entrance) both;
 }
 
-.ts-status-pulse {
-  animation: tsStatusPulse 3s ease-in-out infinite;
-}
-
-.ts-drag-float {
-  animation: tsDragFloat 1.1s var(--ease-entrance) infinite;
+.ts-drop-settle {
+  animation: tsDropSettle var(--dur-drop) var(--ease-entrance) both;
 }
 
 .ts-modal-backdrop {
-  animation: tsStudioBackdropIn var(--dur-backdrop-in) ease-out both;
+  animation: tsStudioBackdropIn 170ms ease-out both;
 }
 
 .ts-modal-panel {
-  animation: tsModalScaleIn var(--dur-modal-in) var(--ease-entrance) both;
+  animation: tsModalScaleIn var(--dur-modal) var(--ease-entrance) both;
 }
 
 .ts-popover-panel {
-  transform-origin: top center;
-  animation: tsPopoverUnfold var(--dur-popover) var(--ease-entrance) both;
+  transform-origin: top left;
+  animation: tsPopoverUnfold 160ms var(--ease-entrance) both;
 }
 
 .ts-toast-enter {
   animation: tsToastSlideIn var(--dur-toast) var(--ease-entrance) both;
 }
 
+.ts-tab-enter {
+  animation: tsTabContentIn var(--dur-tab) var(--ease-entrance) both;
+}
+
 .ts-check-pop {
-  animation: tsCheckPop 260ms var(--ease-entrance) both;
+  animation: tsCheckPop var(--dur-success) var(--ease-entrance) both;
 }
 
-.ts-timeline-bar-wipe {
-  animation: tsTimelineBarWipe 320ms var(--ease-entrance) var(--ts-bar-delay, 0ms) both;
+.ts-progress-indeterminate {
+  width: 36%;
+  will-change: transform;
+  animation: tsProgressIndeterminate 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
-/* Ultra-thin calibrated dark scrollbar */
+.ts-timeline-bar {
+  transform-origin: left center;
+  animation: tsTimelineBarIn 220ms var(--ease-entrance) both;
+}
+
+/* Calibrated dark scrollbar */
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
 }
 
 ::-webkit-scrollbar {
-  width: 4px;
-  height: 4px;
+  width: 5px;
+  height: 5px;
 }
 
 ::-webkit-scrollbar-track {
@@ -573,64 +654,44 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.15);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(96, 165, 250, 0.45);
+  background: rgba(98, 168, 255, 0.45);
 }
 
+/* Strict Reduced Motion Support */
 @media (prefers-reduced-motion: reduce) {
-  :root {
-    --light-angle: 135deg;
-  }
-
-  .ts-optical-edge-sweep,
-  .ts-optical-edge-flow,
-  .ts-optical-edge-flow-fast,
-  .ts-icon-node-shimmer,
   .ts-nav-enter,
-  .ts-eyebrow-enter,
-  .ts-headline-line,
+  .ts-hero-enter,
   .ts-stagger-sub,
   .ts-stagger-drop,
   .ts-stagger-strip,
   .ts-queue-enter,
-  .ts-status-pulse,
-  .ts-drag-float,
+  .ts-drop-settle,
   .ts-modal-backdrop,
   .ts-modal-panel,
   .ts-popover-panel,
   .ts-toast-enter,
+  .ts-tab-enter,
   .ts-check-pop,
-  .ts-timeline-bar-wipe {
+  .ts-progress-indeterminate,
+  .ts-timeline-bar,
+  .ts-card-sheen {
     animation: none !important;
-    --light-angle: 135deg;
-  }
-
-  .ts-nav-enter,
-  .ts-eyebrow-enter,
-  .ts-headline-line,
-  .ts-stagger-sub,
-  .ts-stagger-drop,
-  .ts-stagger-strip,
-  .ts-queue-enter,
-  .ts-modal-backdrop,
-  .ts-modal-panel,
-  .ts-popover-panel,
-  .ts-toast-enter,
-  .ts-check-pop,
-  .ts-timeline-bar-wipe {
     opacity: 1 !important;
     transform: none !important;
-    clip-path: none !important;
+  }
+
+  .ts-progress-indeterminate {
+    width: 100%;
+    opacity: 0.7 !important;
   }
 
   .studio-tactile,
-  .m3-btn-morph,
   .ts-arrow-nudge,
-  .ts-gear-spin,
   .ts-collapse-grid,
   *,
   *::before,

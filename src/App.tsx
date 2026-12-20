@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link2, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CheckCircle2, Info, Link2, X } from 'lucide-react';
 import {
   type AdobeVersionId,
   convertProjectBuffer,
-  createSampleTestFiles,
   getVersionEntry,
   inspectProjectFile,
 } from './lib/converters/index.ts';
@@ -18,16 +17,20 @@ import {
   resolveDeepLinkForKind,
 } from './lib/urlTarget.ts';
 import { resolveInitialTargetVersion, useSettings } from './hooks/useSettings.ts';
-import { PlanetaryHorizon } from './components/PlanetaryHorizon.tsx';
+import { type HorizonMode, PlanetaryHorizon } from './components/PlanetaryHorizon.tsx';
 import { Header } from './components/Header.tsx';
-import { type QueueItem, StudioDropzone } from './components/StudioDropzone.tsx';
+import {
+  type BatchProgress,
+  type QueueItem,
+  StudioDropzone,
+} from './components/StudioDropzone.tsx';
 import { VersionPickerModal } from './components/VersionPickerModal.tsx';
 import { type InspectorTab, ProjectInspectorModal } from './components/ProjectInspectorModal.tsx';
 import { SettingsModal } from './components/SettingsModal.tsx';
 import { AboutModal } from './components/AboutModal.tsx';
 import { StudioFooter } from './components/StudioFooter.tsx';
 import { Button } from './components/ui/Button.tsx';
-import { type CapabilityAction, ValueAnchorStrip } from './components/ValueAnchorStrip.tsx';
+import { ValueAnchorStrip } from './components/ValueAnchorStrip.tsx';
 import { PostDownloadBanner } from './components/PostDownloadBanner.tsx';
 import {
   dismissSupportForSession,
@@ -35,26 +38,35 @@ import {
   shouldShowSupportBanner,
 } from './config/support.ts';
 
+interface AppNotice {
+  tone: 'info' | 'success' | 'warning' | 'error';
+  message: string;
+}
+
 export default function App() {
   const { settings, updateSettings, resetSettings } = useSettings();
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const [isZipping, setIsZipping] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<BatchProgress | null>(null);
   const [isPackingMulti, setIsPackingMulti] = useState(false);
-  const [isLoadingSamples, setIsLoadingSamples] = useState(false);
-  const [busyCapability, setBusyCapability] = useState<CapabilityAction | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<AppNotice | null>(null);
+  const [dropSettleKey, setDropSettleKey] = useState(0);
   const [versionPickerItemId, setVersionPickerItemId] = useState<string | null>(null);
+  const [batchPickerEcosystem, setBatchPickerEcosystem] = useState<'ae' | 'prproj' | null>(null);
   const [previewItemId, setPreviewItemId] = useState<string | null>(null);
-  const [previewInitialTab, setPreviewInitialTab] = useState<InspectorTab>('all');
+  const [previewInitialTab, setPreviewInitialTab] = useState<InspectorTab>('overview');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [aboutModalTab, setAboutModalTab] = useState<'overview' | 'matrix' | null>(null);
   const [postDownloadFileName, setPostDownloadFileName] = useState<string | null>(null);
   const [deepLinkTarget, setDeepLinkTarget] = useState<DeepLinkTarget | null>(() =>
     typeof window !== 'undefined' ? parseTargetQueryParam(window.location.search) : null
   );
+
   const conversionCountRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const busyIdsRef = useRef<Set<string>>(new Set());
+  const batchBusyRef = useRef(false);
 
   const notifyPostDownloadSupport = useCallback((downloadedName: string) => {
     conversionCountRef.current += 1;
@@ -65,65 +77,118 @@ export default function App() {
 
   const packageAndDownloadZip = useCallback(
     async (items: QueueItem[]) => {
-      const convertible = items.filter((q) => q.info !== null && q.buffer !== null);
+      if (batchBusyRef.current) return;
+      const convertible = items.filter(
+        (q) =>
+          q.info !== null &&
+          q.buffer !== null &&
+          q.status !== 'analyzing' &&
+          !busyIdsRef.current.has(q.id)
+      );
       if (convertible.length === 0) return;
 
+      batchBusyRef.current = true;
       setIsZipping(true);
       setNotice(null);
 
       const zipEntries: Array<{ fileName: string; blob: Blob }> = [];
-      const updates = new Map<string, Partial<QueueItem>>();
-
-      for (const item of convertible) {
-        try {
-          const result = await convertProjectBuffer(
-            item.file.name,
-            item.info!.kind,
-            item.buffer!,
-            item.targetVersionId,
-            {
-              namingPattern: settings.namingPattern,
-              stripXmpHistory: item.stripXmpHistory,
-            }
-          );
-          zipEntries.push({ fileName: result.outputFileName, blob: result.blob });
-          updates.set(item.id, {
-            status: 'done',
-            lastOutputName: result.outputFileName,
-            lastSavedXmpBytes: result.xmpBytesSaved,
-            patchedDebug: result.updatedDebug,
-            patchedPrSnippet: result.updatedPrSnippet,
-            error: undefined,
-          });
-        } catch (err) {
-          updates.set(item.id, {
-            status: 'error',
-            error: err instanceof Error ? err.message : 'Conversion failed.',
-          });
-        }
-      }
-
-      setQueue((prev) =>
-        prev.map((item) => {
-          const patch = updates.get(item.id);
-          return patch ? { ...item, ...patch } : item;
-        })
-      );
+      let failedCount = 0;
 
       try {
+        for (let i = 0; i < convertible.length; i++) {
+          const item = convertible[i];
+          busyIdsRef.current.add(item.id);
+          setBatchProgress({
+            completed: i,
+            total: convertible.length,
+            phase: 'converting',
+            currentFileName: item.file.name,
+          });
+          setQueue((prev) =>
+            prev.map((q) => (q.id === item.id ? { ...q, status: 'converting', error: undefined } : q))
+          );
+
+          try {
+            const result = await convertProjectBuffer(
+              item.file.name,
+              item.info!.kind,
+              item.buffer!,
+              item.targetVersionId,
+              {
+                namingPattern: settings.namingPattern,
+                stripXmpHistory: item.stripXmpHistory,
+              }
+            );
+            zipEntries.push({ fileName: result.outputFileName, blob: result.blob });
+            setQueue((prev) =>
+              prev.map((q) =>
+                q.id === item.id
+                  ? {
+                      ...q,
+                      status: 'done',
+                      lastOutputName: result.outputFileName,
+                      lastSavedXmpBytes: result.xmpBytesSaved,
+                      patchedDebug: result.updatedDebug,
+                      patchedPrSnippet: result.updatedPrSnippet,
+                      error: undefined,
+                    }
+                  : q
+              )
+            );
+          } catch (err) {
+            failedCount += 1;
+            setQueue((prev) =>
+              prev.map((q) =>
+                q.id === item.id
+                  ? {
+                      ...q,
+                      status: 'error',
+                      error: err instanceof Error ? err.message : 'Conversion failed.',
+                    }
+                  : q
+              )
+            );
+          } finally {
+            busyIdsRef.current.delete(item.id);
+          }
+        }
+
         if (zipEntries.length > 0) {
+          setBatchProgress({
+            completed: convertible.length,
+            total: convertible.length,
+            phase: 'packaging',
+          });
           const zipBlob = await buildBatchZip(zipEntries);
           const timestamp = new Date().toISOString().slice(0, 10);
           const zipName = `ToneSync_Batch_${timestamp}.zip`;
           triggerBlobDownload(zipBlob, zipName);
-          setNotice(
-            `Converted and packaged ${zipEntries.length} file${zipEntries.length === 1 ? '' : 's'} into ${zipName}.`
-          );
+          if (failedCount > 0) {
+            setNotice({
+              tone: 'warning',
+              message: `Packaged ${zipEntries.length} of ${convertible.length} files into ${zipName}. ${failedCount} file${failedCount === 1 ? '' : 's'} failed — review details in the queue.`,
+            });
+          } else {
+            setNotice({
+              tone: 'success',
+              message: `Converted and packaged ${zipEntries.length} file${zipEntries.length === 1 ? '' : 's'} into ${zipName}.`,
+            });
+          }
           notifyPostDownloadSupport(zipName);
+        } else {
+          setNotice({
+            tone: 'error',
+            message: `Conversion failed for all ${convertible.length} files. Review the error messages in the queue below.`,
+          });
         }
       } catch (err) {
-        setNotice(err instanceof Error ? err.message : 'Failed to package ZIP archive.');
+        setNotice({
+          tone: 'error',
+          message: err instanceof Error ? err.message : 'Failed to package ZIP archive.',
+        });
       } finally {
+        batchBusyRef.current = false;
+        setBatchProgress(null);
         setIsZipping(false);
       }
     },
@@ -132,11 +197,17 @@ export default function App() {
 
   const exportMultiVersionPack = useCallback(
     async (items: QueueItem[]) => {
+      if (batchBusyRef.current) return;
       const aeItems = items.filter(
-        (q) => q.info !== null && q.buffer !== null && (q.info.kind === 'aep' || q.info.kind === 'ffx')
+        (q) =>
+          q.info !== null &&
+          q.buffer !== null &&
+          q.status !== 'analyzing' &&
+          (q.info.kind === 'aep' || q.info.kind === 'ffx')
       );
       if (aeItems.length === 0) return;
 
+      batchBusyRef.current = true;
       setIsPackingMulti(true);
       setNotice(null);
 
@@ -159,13 +230,18 @@ export default function App() {
             ? `${aeItems[0].file.name.replace(/\.[^.]+$/, '')}_MultiVersion_Pack.zip`
             : 'ToneSync_MultiVersion_Pack.zip';
         triggerBlobDownload(zipBlob, packName);
-        setNotice(
-          `Built ${packName} with 3 compatibility folders (2024 to 2026, 2020 to 2023, CC 2014) plus README_Compatibility.txt.`
-        );
+        setNotice({
+          tone: 'success',
+          message: `Exported ${packName} (${aeItems.length} AE/FFX file${aeItems.length === 1 ? '' : 's'} across 2024–2026, 2020–2023, and CC 2014 folders + README_Compatibility.txt).`,
+        });
         notifyPostDownloadSupport(packName);
       } catch (err) {
-        setNotice(err instanceof Error ? err.message : 'Failed to create Multi-Version Pack.');
+        setNotice({
+          tone: 'error',
+          message: err instanceof Error ? err.message : 'Failed to create Multi-Version Pack.',
+        });
       } finally {
+        batchBusyRef.current = false;
         setIsPackingMulti(false);
       }
     },
@@ -173,9 +249,11 @@ export default function App() {
   );
 
   const convertAndDownloadItem = useCallback(
-    async (target: QueueItem) => {
-      if (!target.info || !target.buffer) return;
+    async (target: QueueItem): Promise<boolean> => {
+      if (!target.info || !target.buffer) return false;
+      if (batchBusyRef.current || busyIdsRef.current.has(target.id)) return false;
 
+      busyIdsRef.current.add(target.id);
       setQueue((prev) =>
         prev.map((q) => (q.id === target.id ? { ...q, status: 'converting', error: undefined } : q))
       );
@@ -205,76 +283,115 @@ export default function App() {
                   lastSavedXmpBytes: result.xmpBytesSaved,
                   patchedDebug: result.updatedDebug,
                   patchedPrSnippet: result.updatedPrSnippet,
+                  error: undefined,
                 }
               : q
           )
         );
+        return true;
       } catch (err) {
+        const message = err instanceof Error ? err.message : 'Conversion failed.';
         setQueue((prev) =>
           prev.map((q) =>
             q.id === target.id
               ? {
                   ...q,
                   status: 'error',
-                  error: err instanceof Error ? err.message : 'Conversion failed.',
+                  error: message,
                 }
               : q
           )
         );
+        setNotice({
+          tone: 'error',
+          message: `Could not convert ${target.file.name}: ${message}`,
+        });
+        return false;
+      } finally {
+        busyIdsRef.current.delete(target.id);
       }
     },
     [notifyPostDownloadSupport, settings.namingPattern]
   );
 
   const ingestFiles = useCallback(
-    async (files: FileList | File[], options: { skipAutomation?: boolean } = {}) => {
+    async (
+      files: FileList | File[],
+      options: { skipAutomation?: boolean; isSample?: boolean } = {}
+    ) => {
       const fileArray = Array.from(files);
       if (fileArray.length === 0) return;
       setNotice(null);
+      setDropSettleKey((k) => k + 1);
 
-      const parsedItems: QueueItem[] = await Promise.all(
-        fileArray.map(async (file) => {
-          const id = `${file.name}-${file.size}-${crypto.randomUUID()}`;
+      // Immediately insert placeholder rows so users get instant analyzing feedback
+      const placeholders: QueueItem[] = fileArray.map((file) => ({
+        id: `${file.name}-${file.size}-${crypto.randomUUID()}`,
+        file,
+        buffer: null,
+        info: null,
+        targetVersionId: '2024',
+        stripXmpHistory: false,
+        status: 'analyzing',
+        isSample: options.isSample,
+      }));
+
+      setQueue((prev) => [...prev, ...placeholders]);
+
+      const resolvedItems: QueueItem[] = await Promise.all(
+        placeholders.map(async (placeholder) => {
+          const { file, id } = placeholder;
           try {
             const buffer = await file.arrayBuffer();
             const info = await inspectProjectFile(file.name, buffer);
             const initialTarget = deepLinkTarget
               ? resolveDeepLinkForKind(deepLinkTarget, info.kind)
               : resolveInitialTargetVersion(info.kind, info.detectedVersionId, settings);
-            return {
+            const readyItem: QueueItem = {
               id,
               file,
               buffer,
               info,
               targetVersionId: initialTarget,
               stripXmpHistory: info.kind === 'aep' && settings.stripXmpHistoryByDefault,
-              status: 'ready' as const,
+              status: 'ready',
+              isSample: options.isSample,
             };
+            setQueue((prev) => prev.map((q) => (q.id === id ? readyItem : q)));
+            return readyItem;
           } catch (err) {
-            return {
+            const errorItem: QueueItem = {
               id,
               file,
               buffer: null,
               info: null,
-              targetVersionId: '2024' as AdobeVersionId,
+              targetVersionId: '2024',
               stripXmpHistory: false,
-              status: 'error' as const,
+              status: 'error',
+              isSample: options.isSample,
               error: err instanceof Error ? err.message : 'Unable to parse file.',
             };
+            setQueue((prev) => prev.map((q) => (q.id === id ? errorItem : q)));
+            return errorItem;
           }
         })
       );
 
-      setQueue((prev) => [...prev, ...parsedItems]);
-
       if (options.skipAutomation) return;
 
-      const validItems = parsedItems.filter((item) => item.info !== null && item.buffer !== null);
+      const validItems = resolvedItems.filter((item) => item.info !== null && item.buffer !== null);
       if (validItems.length === 1 && settings.instantSingleDownload) {
-        await convertAndDownloadItem(validItems[0]);
-        setNotice(
-          `Instant Auto-Download triggered for ${validItems[0].file.name} (${validItems[0].targetVersionId}).`
-        );
+        const ok = await convertAndDownloadItem(validItems[0]);
+        if (ok) {
+          const targetLabel = getVersionEntry(
+            validItems[0].info!.kind,
+            validItems[0].targetVersionId
+          ).shortLabel;
+          setNotice({
+            tone: 'success',
+            message: `Instant auto-download completed for ${validItems[0].file.name} (${targetLabel}).`,
+          });
+        }
       } else if (
         settings.autoZipThreshold !== 'manual' &&
         validItems.length >= Number(settings.autoZipThreshold)
@@ -285,139 +402,28 @@ export default function App() {
     [convertAndDownloadItem, deepLinkTarget, packageAndDownloadZip, settings]
   );
 
-  // Global keyboard shortcuts: Ctrl/Cmd+O, Ctrl/Cmd+,, Escape
+  const anyModalOpen =
+    Boolean(versionPickerItemId) ||
+    Boolean(batchPickerEcosystem) ||
+    Boolean(previewItemId) ||
+    settingsOpen ||
+    Boolean(aboutModalTab);
+
+  // Global keyboard shortcuts: Ctrl/Cmd+O (when no modal is open), Ctrl/Cmd+,
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.key.toLowerCase() === 'o') {
+      if (mod && e.key.toLowerCase() === 'o' && !anyModalOpen) {
         e.preventDefault();
         fileInputRef.current?.click();
       } else if (mod && e.key === ',') {
         e.preventDefault();
         setSettingsOpen((prev) => !prev);
-      } else if (e.key === 'Escape') {
-        if (versionPickerItemId) setVersionPickerItemId(null);
-        else if (previewItemId) setPreviewItemId(null);
-        else if (settingsOpen) setSettingsOpen(false);
-        else if (aboutModalTab) setAboutModalTab(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [aboutModalTab, previewItemId, settingsOpen, versionPickerItemId]);
-
-  const handleLoadSamples = async () => {
-    setIsLoadingSamples(true);
-    setNotice(null);
-    try {
-      const sampleFiles = await createSampleTestFiles();
-      await ingestFiles(sampleFiles, { skipAutomation: true });
-      setNotice(
-        'Loaded 3 synthetic Adobe 2025 samples (MMG.aep, CRT_Halation_Preset_2025.ffx, Commercial_Master_2025.prproj). Select a target version or click Inspect.'
-      );
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Failed to generate sample files.');
-    } finally {
-      setIsLoadingSamples(false);
-    }
-  };
-
-  const ensureSampleAepInQueue = async (overrides?: {
-    targetVersionId?: AdobeVersionId;
-    stripXmpHistory?: boolean;
-  }): Promise<QueueItem | null> => {
-    const existing = queue.find((q) => q.info?.kind === 'aep' && q.buffer !== null);
-    if (existing) {
-      if (overrides?.targetVersionId !== undefined || overrides?.stripXmpHistory !== undefined) {
-        setQueue((prev) =>
-          prev.map((q) =>
-            q.id === existing.id
-              ? {
-                  ...q,
-                  targetVersionId: overrides.targetVersionId ?? q.targetVersionId,
-                  stripXmpHistory: overrides.stripXmpHistory ?? q.stripXmpHistory,
-                }
-              : q
-          )
-        );
-      }
-      return {
-        ...existing,
-        targetVersionId: overrides?.targetVersionId ?? existing.targetVersionId,
-        stripXmpHistory: overrides?.stripXmpHistory ?? existing.stripXmpHistory,
-      };
-    }
-
-    const sampleFiles = await createSampleTestFiles();
-    const sampleAep =
-      sampleFiles.find((f) => f.name.toLowerCase().endsWith('.aep')) ?? sampleFiles[0];
-    const buffer = await sampleAep.arrayBuffer();
-    const info = await inspectProjectFile(sampleAep.name, buffer);
-    const initialTarget =
-      overrides?.targetVersionId ??
-      (deepLinkTarget
-        ? resolveDeepLinkForKind(deepLinkTarget, info.kind)
-        : resolveInitialTargetVersion(info.kind, info.detectedVersionId, settings));
-
-    const item: QueueItem = {
-      id: `${sampleAep.name}-${sampleAep.size}-${crypto.randomUUID()}`,
-      file: sampleAep,
-      buffer,
-      info,
-      targetVersionId: initialTarget,
-      stripXmpHistory: overrides?.stripXmpHistory ?? settings.stripXmpHistoryByDefault,
-      status: 'ready',
-    };
-    setQueue((prev) => [...prev, item]);
-    return item;
-  };
-
-  const scrollToQueue = () => {
-    window.requestAnimationFrame(() => {
-      document.getElementById('tonesync-queue')?.scrollIntoView({
-        behavior: 'smooth',
-        block: 'start',
-      });
-    });
-  };
-
-  const handleTriggerCapability = async (action: CapabilityAction) => {
-    setBusyCapability(action);
-    setNotice(null);
-    try {
-      if (action === 'hex-debug') {
-        const item = await ensureSampleAepInQueue();
-        if (!item) return;
-        setPreviewInitialTab('hex');
-        setPreviewItemId(item.id);
-      } else if (action === 'inspector') {
-        const item = await ensureSampleAepInQueue();
-        if (!item) return;
-        setPreviewInitialTab('all');
-        setPreviewItemId(item.id);
-      } else if (action === 'xmp-strip') {
-        const item = await ensureSampleAepInQueue({ stripXmpHistory: true });
-        if (!item) return;
-        setNotice(
-          `Loaded ${item.file.name} with Strip XMP enabled to trim bloated <xmpMM:History> entries on export.`
-        );
-        scrollToQueue();
-      } else if (action === 'multi-zip') {
-        const item = await ensureSampleAepInQueue();
-        if (!item) return;
-        await exportMultiVersionPack([item]);
-      } else if (action === 'extendscript') {
-        const item = await ensureSampleAepInQueue({ targetVersionId: '2014' });
-        if (!item) return;
-        setPreviewInitialTab('expressions');
-        setPreviewItemId(item.id);
-      }
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Unable to launch sample tool.');
-    } finally {
-      setBusyCapability(null);
-    }
-  };
+  }, [anyModalOpen]);
 
   const handleTargetVersionChange = (id: string, versionId: AdobeVersionId) => {
     setQueue((prev) =>
@@ -427,11 +433,44 @@ export default function App() {
               ...item,
               targetVersionId: versionId,
               status: item.info ? 'ready' : item.status,
+              patchedDebug: undefined,
+              patchedPrSnippet: undefined,
               error: undefined,
             }
           : item
       )
     );
+  };
+
+  const handleBatchTargetVersionChange = (
+    ecosystem: 'ae' | 'prproj',
+    versionId: AdobeVersionId
+  ) => {
+    setQueue((prev) =>
+      prev.map((item) => {
+        if (!item.info || !item.buffer || item.status === 'analyzing' || item.status === 'converting') {
+          return item;
+        }
+        const matches =
+          ecosystem === 'prproj'
+            ? item.info.kind === 'prproj'
+            : item.info.kind === 'aep' || item.info.kind === 'ffx';
+        if (!matches) return item;
+        return {
+          ...item,
+          targetVersionId: versionId,
+          status: 'ready',
+          patchedDebug: undefined,
+          patchedPrSnippet: undefined,
+          error: undefined,
+        };
+      })
+    );
+    const label = getVersionEntry(ecosystem === 'prproj' ? 'prproj' : 'aep', versionId).shortLabel;
+    setNotice({
+      tone: 'info',
+      message: `Updated target version to ${label} for all ${ecosystem === 'prproj' ? 'Premiere Pro' : 'After Effects'} files in the queue.`,
+    });
   };
 
   const handleToggleStripXmp = (id: string) => {
@@ -443,15 +482,18 @@ export default function App() {
   };
 
   const handleRemove = (id: string) => {
+    if (busyIdsRef.current.has(id) || batchBusyRef.current) return;
     if (previewItemId === id) setPreviewItemId(null);
     if (versionPickerItemId === id) setVersionPickerItemId(null);
     setQueue((prev) => prev.filter((item) => item.id !== id));
   };
 
   const handleClearQueue = () => {
+    if (batchBusyRef.current || busyIdsRef.current.size > 0) return;
     setQueue([]);
     setPreviewItemId(null);
     setVersionPickerItemId(null);
+    setBatchPickerEcosystem(null);
     setNotice(null);
   };
 
@@ -465,131 +507,197 @@ export default function App() {
     await packageAndDownloadZip(queue);
   };
 
-  const aeValidCount = queue.filter(
-    (q) => q.info !== null && q.buffer !== null && (q.info.kind === 'aep' || q.info.kind === 'ffx')
-  ).length;
-  const prValidCount = queue.filter(
-    (q) => q.info !== null && q.buffer !== null && q.info.kind === 'prproj'
-  ).length;
-  const breadcrumbTarget =
-    aeValidCount > 0 && prValidCount === 0
-      ? 'After Effects (.aep / .ffx)'
-      : prValidCount > 0 && aeValidCount === 0
-        ? 'Premiere Pro (.prproj)'
-        : 'After Effects & Premiere';
-
   const previewItem = previewItemId ? queue.find((q) => q.id === previewItemId) ?? null : null;
   const versionPickerItem = versionPickerItemId
     ? queue.find((q) => q.id === versionPickerItemId) ?? null
     : null;
 
+  const hasQueue = queue.length > 0;
+  const isAnyConverting =
+    isZipping || isPackingMulti || queue.some((q) => q.status === 'converting');
+
+  const horizonMode: HorizonMode = isAnyConverting
+    ? 'converting'
+    : previewItem
+      ? 'inspector'
+      : isDragging
+        ? 'dragging'
+        : hasQueue
+          ? 'workspace'
+          : 'welcome';
+
+  const batchPickerSeed = batchPickerEcosystem
+    ? queue.find((q) =>
+        batchPickerEcosystem === 'prproj'
+          ? q.info?.kind === 'prproj'
+          : q.info?.kind === 'aep' || q.info?.kind === 'ffx'
+      )
+    : null;
+
   return (
-    <div className="relative flex min-h-screen flex-col bg-[#020305] text-[#F4F7FB] font-sans">
-      {/* Pitch-Black Space Starfield + Curved Planetary Horizon Arc */}
-      <PlanetaryHorizon dimmed={queue.length > 0} />
+    <div className="relative flex min-h-screen flex-col bg-[#050608] text-[#F4F6FA] font-sans">
+      {/* Adaptive Cinematic Space & Planetary Horizon Background */}
+      <PlanetaryHorizon mode={horizonMode} />
 
       <Header
-        breadcrumbTarget={breadcrumbTarget}
         onOpenGuide={() => setAboutModalTab('matrix')}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenAbout={() => setAboutModalTab('overview')}
       />
 
-      <main className="relative z-10 mx-auto w-full max-w-[1040px] flex-1 space-y-5 px-6 pt-6 pb-8 sm:pt-8">
-        {/* Deep-Link Target Badge (?target=...) */}
-        {deepLinkTarget && (
-          <div className="instrument-surface mx-auto flex w-full max-w-[820px] items-center justify-between gap-2 rounded-xl px-3.5 py-2 text-xs text-[#CBD5E1]">
-            <div className="flex items-center gap-2">
-              <Link2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[#58A6FF]" />
-              <span>
-                Preset target locked via link:{' '}
-                <strong className="font-tech-compact text-[#F4F7FB]">{deepLinkTarget.displayLabel}</strong>
-              </span>
-            </div>
-            <Button
-              variant="ghost"
-              size="sm"
-              iconOnly
-              onClick={() => setDeepLinkTarget(null)}
-              aria-label="Unlock preset target"
+      <main
+        className={`relative z-10 mx-auto w-full max-w-[1040px] flex-1 px-4 pb-8 transition-[padding] duration-[250ms] ease-[var(--ease-entrance)] sm:px-6 ${
+          hasQueue ? 'pt-5 sm:pt-7' : 'pt-6 sm:pt-9'
+        }`}
+      >
+        <div className={hasQueue ? 'space-y-4' : 'space-y-5'}>
+          {/* Deep-Link Target Badge (?target=...) */}
+          {deepLinkTarget && (
+            <div
+              className={`ts-surface mx-auto flex w-full items-center justify-between gap-2 rounded-[12px] px-3.5 py-2 text-[12.5px] text-[#A1A8B5] ${
+                hasQueue ? 'max-w-[960px]' : 'max-w-[840px]'
+              }`}
             >
-              <X aria-hidden="true" className="h-3.5 w-3.5" />
-            </Button>
+              <div className="flex items-center gap-2">
+                <Link2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[#62A8FF]" />
+                <span>
+                  Preset target locked via link:{' '}
+                  <strong className="font-mono text-[#F4F6FA]">{deepLinkTarget.displayLabel}</strong>
+                </span>
+              </div>
+              <Button
+                variant="ghost"
+                size="sm"
+                iconOnly
+                onClick={() => setDeepLinkTarget(null)}
+                aria-label="Unlock preset target"
+                className="h-7 w-7"
+              >
+                <X aria-hidden="true" className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          )}
+
+          {/* Adaptive Hero: Prominent in Welcome State, Smoothly Collapses in Workspace State */}
+          <div className="ts-collapse-grid" data-expanded={!hasQueue} aria-hidden={hasQueue}>
+            <div className="ts-collapse-inner">
+              <section
+                aria-label="ToneSync introduction"
+                className="mx-auto max-w-[760px] pb-1 text-center"
+              >
+                <h1 className="ts-hero-enter">
+                  <span className="block select-none bg-gradient-to-b from-white via-[#E5EDF8] to-white/25 bg-clip-text font-display text-[clamp(44px,11vw,96px)] font-extrabold uppercase leading-[0.88] tracking-[-0.045em] text-transparent">
+                    TONESYNC
+                  </span>
+                  <span className="mt-2.5 block font-display text-[clamp(20px,3vw,28px)] font-semibold leading-[1.2] tracking-[-0.025em] text-[#F4F6FA] sm:mt-3">
+                    Open newer Adobe projects in older versions.
+                  </span>
+                </h1>
+
+                <p className="ts-stagger-sub mx-auto mt-2.5 max-w-[640px] text-[13.5px] leading-relaxed text-[#A1A8B5] sm:text-[14.5px]">
+                  Most online converters upload your client files, cap daily projects, and charge
+                  monthly for heavy or batch files. ToneSync patches{' '}
+                  <span className="text-[#F4F6FA]">.aep</span>,{' '}
+                  <span className="text-[#F4F6FA]">.ffx</span>, and{' '}
+                  <span className="text-[#F4F6FA]">.prproj</span> from 2026 down to CC 2014 straight
+                  in your browser, free with no artificial limits.
+                </p>
+              </section>
+            </div>
           </div>
-        )}
 
-        {/* Layered Switzer TONESYNC Display Wordmark + Scaled-Down Overlapping Headline */}
-        <section aria-label="ToneSync hero" className="mx-auto max-w-3xl py-1 text-center sm:py-2">
-          <h1 className="relative">
-            <span className="block select-none bg-gradient-to-b from-white/95 via-white/75 to-white/20 bg-clip-text font-display text-[56px] font-extrabold uppercase leading-[0.86] tracking-[-0.04em] text-transparent sm:text-[78px]">
-              TONESYNC
-            </span>
-            <span className="relative z-10 -mt-3.5 block font-display text-xl font-semibold leading-[1.22] tracking-[-0.02em] text-white drop-shadow-[0_4px_20px_rgba(2,3,5,0.98)] sm:-mt-5 sm:text-[26px]">
-              <span className="block">Convert After Effects &amp; Premiere projects</span>
-              <span className="block">without version walls.</span>
-            </span>
-          </h1>
+          {/* Primary Dropzone / Focused Workspace Surface */}
+          <StudioDropzone
+            fileInputRef={fileInputRef}
+            queue={queue}
+            namingPattern={settings.namingPattern}
+            showCompatibilityWarnings={settings.showCompatibilityWarnings}
+            isDragging={isDragging}
+            isZipping={isZipping}
+            batchProgress={batchProgress}
+            isPackingMulti={isPackingMulti}
+            dropSettleKey={dropSettleKey}
+            onDragChange={setIsDragging}
+            onFilesSelected={(files) => void ingestFiles(files)}
+            onOpenVersionPicker={(id) => setVersionPickerItemId(id)}
+            onOpenBatchVersionPicker={(ecosystem) => setBatchPickerEcosystem(ecosystem)}
+            onInspectItem={(id) => {
+              setPreviewInitialTab(settings.expandHexDebugByDefault ? 'hex' : 'overview');
+              setPreviewItemId(id);
+            }}
+            onConvertItem={(id) => void handleConvertSingle(id)}
+            onRemoveItem={handleRemove}
+            onConvertAllZip={() => void handleConvertAllZip()}
+            onExportMultiVersion={() => void exportMultiVersionPack(queue)}
+            onClearQueue={handleClearQueue}
+            onOpenGuide={() => setAboutModalTab('matrix')}
+          />
 
-          <p className="ts-stagger-sub font-tech mx-auto mt-2.5 max-w-md text-xs font-normal leading-relaxed text-[#8A8F9E] sm:text-[13px]">
-            Downgrade <code className="font-tech-compact text-[12px] font-medium text-[#CBD5E1]">.aep</code>,{' '}
-            <code className="font-tech-compact text-[12px] font-medium text-[#CBD5E1]">.ffx</code>, and{' '}
-            <code className="font-tech-compact text-[12px] font-medium text-[#CBD5E1]">.prproj</code> files from{' '}
-            <span className="font-tech-compact text-[12px] font-medium text-[#CBD5E1]">2026</span> down to{' '}
-            <span className="font-tech-compact text-[12px] font-medium text-[#CBD5E1]">CC 2014</span> locally in RAM:
-            unlimited file size, zero uploads.
-          </p>
-        </section>
+          {/* Status Notice Banner */}
+          {notice && (
+            <div
+              role={notice.tone === 'error' ? 'alert' : 'status'}
+              aria-live="polite"
+              className={`ts-toast-enter mx-auto flex w-full items-start justify-between gap-3 rounded-[12px] border px-4 py-3 text-[13px] leading-relaxed ${
+                hasQueue ? 'max-w-[960px]' : 'max-w-[840px]'
+              } ${
+                notice.tone === 'error'
+                  ? 'border-[#F87171]/30 bg-[#F87171]/[0.10] text-[#FECACA]'
+                  : notice.tone === 'warning'
+                    ? 'border-[#F5BC62]/30 bg-[#F5BC62]/[0.09] text-[#FDE68A]'
+                    : notice.tone === 'success'
+                      ? 'border-[#4ADE9C]/30 bg-[#4ADE9C]/[0.09] text-[#D1FAE5]'
+                      : 'border-white/[0.09] bg-[#101216]/95 text-[#A1A8B5]'
+              }`}
+            >
+              <div className="flex min-w-0 items-start gap-2.5">
+                {notice.tone === 'error' ? (
+                  <AlertCircle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-[#F87171]" />
+                ) : notice.tone === 'warning' ? (
+                  <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-[#F5BC62]" />
+                ) : notice.tone === 'success' ? (
+                  <CheckCircle2 aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-[#4ADE9C]" />
+                ) : (
+                  <Info aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-[#62A8FF]" />
+                )}
+                <span className="break-words">{notice.message}</span>
+              </div>
 
-        {/* Unified Matte-Dark Dropzone + Stacked File Queue Card */}
-        <StudioDropzone
-          fileInputRef={fileInputRef}
-          queue={queue}
-          isDragging={isDragging}
-          isLoadingSamples={isLoadingSamples}
-          isZipping={isZipping}
-          isPackingMulti={isPackingMulti}
-          onDragChange={setIsDragging}
-          onFilesSelected={(files) => void ingestFiles(files)}
-          onLoadSamples={() => void handleLoadSamples()}
-          onOpenVersionPicker={(id) => setVersionPickerItemId(id)}
-          onInspectItem={(id) => {
-            setPreviewInitialTab(settings.expandHexDebugByDefault ? 'hex' : 'all');
-            setPreviewItemId(id);
-          }}
-          onConvertItem={(id) => void handleConvertSingle(id)}
-          onRemoveItem={handleRemove}
-          onConvertAllZip={() => void handleConvertAllZip()}
-          onExportMultiVersion={() => void exportMultiVersionPack(queue)}
-          onClearQueue={handleClearQueue}
-          onOpenGuide={() => setAboutModalTab('matrix')}
-        />
+              <Button
+                variant="ghost"
+                size="sm"
+                iconOnly
+                onClick={() => setNotice(null)}
+                aria-label="Dismiss notice"
+                className="h-7 w-7 shrink-0"
+              >
+                <X aria-hidden="true" className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          )}
 
-        {notice && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="mx-auto w-full max-w-[820px] rounded-xl border border-white/[0.08] bg-[#141519]/95 px-4 py-2.5 text-xs text-[#CBD5E1]"
-          >
-            {notice}
+          {/* Welcome-Only Capabilities & Compact Creator Strip (Collapses in Workspace State) */}
+          <div className="ts-collapse-grid" data-expanded={!hasQueue} aria-hidden={hasQueue}>
+            <div className="ts-collapse-inner pt-1">
+              <ValueAnchorStrip
+                onSelectFiles={() => fileInputRef.current?.click()}
+                onOpenGuide={() => setAboutModalTab('matrix')}
+              />
+            </div>
           </div>
-        )}
-
-        {/* Bottom 2-Column Interactive Deck */}
-        <ValueAnchorStrip
-          busyAction={busyCapability}
-          onTriggerCapability={(action) => void handleTriggerCapability(action)}
-        />
+        </div>
       </main>
 
       <StudioFooter onOpenSettings={() => setSettingsOpen(true)} />
 
-      {/* Target Version Selector Pop Window */}
+      {/* Single-File Target Version Picker */}
       {versionPickerItem && versionPickerItem.info && (
         <VersionPickerModal
           fileName={versionPickerItem.file.name}
           kind={versionPickerItem.info.kind}
           detectedVersionId={versionPickerItem.info.detectedVersionId}
           value={versionPickerItem.targetVersionId}
+          showCompatibilityWarnings={settings.showCompatibilityWarnings}
           onApply={(versionId) => {
             handleTargetVersionChange(versionPickerItem.id, versionId);
             setVersionPickerItemId(null);
@@ -598,7 +706,30 @@ export default function App() {
         />
       )}
 
-      {/* Split-Pane Project Inspector Modal */}
+      {/* Batch "Set Target for All" Version Picker */}
+      {batchPickerEcosystem && batchPickerSeed?.info && (
+        <VersionPickerModal
+          fileName={
+            batchPickerEcosystem === 'prproj'
+              ? 'All Premiere Pro files'
+              : 'All After Effects files'
+          }
+          subtitle={`Apply one target release to all ${
+            batchPickerEcosystem === 'prproj' ? 'Premiere Pro (.prproj)' : 'After Effects (.aep / .ffx)'
+          } files in the queue.`}
+          kind={batchPickerEcosystem === 'prproj' ? 'prproj' : 'aep'}
+          detectedVersionId={batchPickerSeed.info.detectedVersionId}
+          value={batchPickerSeed.targetVersionId}
+          showCompatibilityWarnings={settings.showCompatibilityWarnings}
+          onApply={(versionId) => {
+            handleBatchTargetVersionChange(batchPickerEcosystem, versionId);
+            setBatchPickerEcosystem(null);
+          }}
+          onClose={() => setBatchPickerEcosystem(null)}
+        />
+      )}
+
+      {/* Flagship Split-Pane / Fullscreen Mobile Project Inspector */}
       {previewItem && previewItem.info && (
         <ProjectInspectorModal
           fileName={previewItem.file.name}
@@ -608,6 +739,7 @@ export default function App() {
             getVersionEntry(previewItem.info.kind, previewItem.targetVersionId).shortLabel
           }
           stripXmpHistory={previewItem.stripXmpHistory}
+          isConverting={previewItem.status === 'converting' || isZipping}
           patchedDebug={previewItem.patchedDebug}
           patchedPrSnippet={previewItem.patchedPrSnippet}
           initialTab={previewInitialTab}
@@ -617,7 +749,7 @@ export default function App() {
         />
       )}
 
-      {/* Persistent Settings Modal */}
+      {/* Settings Modal */}
       {settingsOpen && (
         <SettingsModal
           settings={settings}
@@ -635,7 +767,7 @@ export default function App() {
         />
       )}
 
-      {/* Smart Post-Download Reciprocity Card */}
+      {/* Unobtrusive Post-Download Support Notification */}
       {postDownloadFileName && (
         <PostDownloadBanner
           fileName={postDownloadFileName}

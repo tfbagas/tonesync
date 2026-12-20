@@ -8,8 +8,8 @@ export interface ValuePillar {
 
 export const SUPPORT_VALUE_PILLARS: readonly ValuePillar[] = [
   {
-    title: 'Zero Paywalls & File Caps',
-    description: 'Process 1GB+ projects locally in RAM without subscriptions.',
+    title: 'Local & Zero Paywalls',
+    description: 'Process projects locally in browser memory without subscriptions or uploads.',
   },
   {
     title: 'Open & Ad-Free',
